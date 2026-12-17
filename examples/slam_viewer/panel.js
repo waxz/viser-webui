@@ -161,6 +161,7 @@ $("#colour").addEventListener("change", () => vw.api("/api/display", { colour: v
 $("#psize").onchange = (e) => vw.api("/api/display", { point_size: Number(e.target.value) }).catch(err);
 $("#twidth").onchange = (e) => vw.api("/api/display", { traj_width: Number(e.target.value) }).catch(err);
 $("#showscan").onchange = (e) => vw.api("/api/display", { scan: e.target.checked }).catch(err);
+$("#showfree").onchange = (e) => vw.api("/api/display", { free: e.target.checked }).catch(err);
 $("#scorebtn").onclick = async () => {
   try {
     const s = await vw.api("/api/score"), r = s.relations, gt = s.ground_truth;

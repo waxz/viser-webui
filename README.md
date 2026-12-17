@@ -144,6 +144,9 @@ with markers at both ends, the live scan and the robot. The panel can:
   that loop. Every edit re-optimises the 2-D pose graph (`graph_edit.py`: sparse Gauss-Newton, Cauchy on untrusted
   loops), can be undone, and can be scored and exported (edited.tum). A corridor match drops its along-axis part.
 
+- show each submap's **clear area** (`ct_frontend --free-space`: laser beams clear ghost points, locally in each
+  submap and globally across overlapping submaps at the current poses).
+
 The panel has a top bar (the run shown, its status, the viewpoints, the cycle time / budget badge) and tabs: Run (start
 and stop SLAM: speed, frame policy, options), Replay (runs and records), Performance, Loop closure, Map.
 

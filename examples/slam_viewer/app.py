@@ -62,7 +62,7 @@ class Feed:
         self.ui, self.runs, self.perfmon = ui, runs, perf
         self.lock = threading.RLock()
         self.display = {"point_size": 0.06, "colour": "uniform", "map_rgb": (60, 60, 60), "traj_width": 3.0,
-                        "show": {k: k not in ("ok", "degen") for k in KINDS}, "scan": True}
+                        "show": {k: k not in ("ok", "degen") for k in KINDS}, "scan": True, "free": True}
         self.thread: threading.Thread | None = None
         self.stop_flag = threading.Event()
         self.reset(None, 0)
@@ -74,6 +74,7 @@ class Feed:
         self.last, self.stats, self.ended = None, {}, False
         self.sm: dict[int, np.ndarray] = {}
         self.sm_origin: dict[int, int] = {}  # submap -> its origin keyframe (the pose graph's node)
+        self.sm_free: dict[int, np.ndarray] = {}  # submap -> its clear area (--free-space: cells seen through, 20 cm)
         self.start_params: dict = {}
         self.poses: list[tuple[float, float, float]] = []
         self.traj: list[tuple[float, float]] = []
@@ -221,6 +222,9 @@ class Feed:
             self.sm[e["id"]] = p
             if "o" in e:
                 self.sm_origin[e["id"]] = int(e["o"])
+            if e.get("free"):
+                f = np.asarray(e["free"], np.float32).reshape(-1, 2) / 100.0
+                self.sm_free[e["id"]] = np.c_[f, np.full(len(f), -0.02, np.float32)]
             self.dirty_sm.add(e["id"])
         elif k == "poses":
             pd, td = e.get("pd", 3), e.get("td", 2)
@@ -279,6 +283,12 @@ class Feed:
         col = (192, 38, 211) if sel and sel.get("sm") == i else self._colour(i, p)
         self.handles[f"sm{i}"] = self.ui.scene.add_point_cloud(f"/map/sm{i}/pts", points=p, colors=col,
                                                                point_size=self.display["point_size"], point_shape="circle")
+        fr = self.sm_free.get(i)
+        if fr is not None and len(fr) and self.display.get("free", True):  # the clear area: a pale floor under the walls
+            self.handles[f"free{i}"] = self.ui.scene.add_point_cloud(f"/map/sm{i}/free", points=fr, colors=(205, 228, 250),
+                                                                     point_size=0.21, point_shape="square")
+        elif f"free{i}" in self.handles:
+            self.handles.pop(f"free{i}").remove()
 
     def _draw(self):
         with self.lock:
@@ -652,6 +662,8 @@ def main():
                 feed.dirty_loops = True
             if "scan" in b:
                 d["scan"] = bool(b["scan"])
+            if "free" in b:
+                d["free"] = bool(b["free"])
             feed.dirty_sm.update(feed.sm.keys())
         feed._draw()
         return {}

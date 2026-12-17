@@ -29,6 +29,7 @@
       <label class="vw-switch"><input type="checkbox" value="--lc-degenerate"> corridor matches</label>
       <label class="vw-switch"><input type="checkbox" value="--lc-free-side"> free side</label>
       <label class="vw-switch"><input type="checkbox" value="--lc-pair-info"> corridor-aware pairing</label>
+      <label class="vw-switch" title="laser beams clear ghost points (people, misplaced scans) in each submap and across overlapping submaps; the clear area is shown"><input type="checkbox" value="--free-space"> free space</label>
     </div>
     <div class="vw-row" title="a live sensor: each frame arrives at its log time (x this speed); max: as fast as SLAM goes">speed
       <select id="speed"><option value="0">max</option><option value="1">1&times;</option><option value="2">2&times;</option>
@@ -106,6 +107,7 @@
       <tr><td>map point size (m)</td><td><input id="psize" type="number" step="0.01" min="0.01" max="1" value="0.06"></td></tr>
       <tr><td>trajectory width (px)</td><td><input id="twidth" type="number" step="0.5" min="0.5" max="12" value="3"></td></tr>
     </table>
-    <div class="vw-row"><label class="vw-switch"><input id="showscan" type="checkbox" checked> live scan</label></div>
+    <div class="vw-row"><label class="vw-switch"><input id="showscan" type="checkbox" checked> live scan</label>
+      <label class="vw-switch" title="each submap's clear area (cells its beams saw through: --free-space)"><input id="showfree" type="checkbox" checked> clear area</label></div>
   </div>
 </section>
