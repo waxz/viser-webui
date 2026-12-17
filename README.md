@@ -153,8 +153,10 @@ and stop SLAM: speed, frame policy, options), Replay (runs and records), Perform
 Handlers can return `viser_webui.File(path)` to send a download instead of JSON.
 
 ```
-python examples/slam_viewer/app.py --port 8097 --slam-viewer <folder with the run manager's server.py>
+python examples/slam_viewer/app.py --port 8097 --slam-viewer <slam-dev>/slam_viewer
 ```
+
+The SLAM code (the C++ SLAM, the run manager, the evaluation) is [slam-dev](https://github.com/waxz/slam-dev).
 
 ## Install and test
 
