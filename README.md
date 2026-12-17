@@ -132,8 +132,15 @@ with markers at both ends, the live scan and the robot. The panel can:
   The Performance tab (the library's PerfMonitor) plots the cycle time per scan against the budget (the sensor's
   frame period / speed), the speed achieved against the target, the latency and the share of scans used.
 
+- correct the loop closure by hand (the final fallback, after interactive_slam): the **Loop closure** tab loads a
+  finished run's pose graph (`ct_frontend --dump-graph`), lists every loop event with whether it is in the graph, and
+  edits it: pick events or submaps in the 3D view (or the list) into slots A and B; accept an event, reject one, or
+  pair two (both in, a manual confirmation); or align two submaps by hand (nudge B, point-to-line ICP, preview) and add
+  that loop. Every edit re-optimises the 2-D pose graph (`graph_edit.py`: sparse Gauss-Newton, Cauchy on untrusted
+  loops), can be undone, and can be scored and exported (edited.tum). A corridor match drops its along-axis part.
+
 The panel has a top bar (the run shown, its status, start / replay / stop, one speed for both, the viewpoints, the
-cycle time / budget badge) and tabs: Run, Performance, Loops, Map.
+cycle time / budget badge) and tabs: Run, Performance, Loop closure, Map.
 
 ```
 python examples/slam_viewer/app.py --port 8097 --slam-viewer <folder with the run manager's server.py>

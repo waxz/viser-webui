@@ -16,7 +16,7 @@
 <nav class="vw-tabs">
   <button data-tab="run">Run</button>
   <button data-tab="perf" title="cycle time, real-time budget, lag and speed">Performance</button>
-  <button data-tab="loops">Loops <span class="vw-count" id="nloops">0</span></button>
+  <button data-tab="loops" title="every loop event; the interactive editor (accept, reject, pair, manual loops)">Loop closure <span class="vw-count" id="nloops">0</span></button>
   <button data-tab="map">Map</button>
 </nav>
 
@@ -44,10 +44,35 @@
 <section class="vw-pane" id="tab-perf"><div id="perfpanel"></div></section>
 
 <section class="vw-pane" id="tab-loops">
+  <div class="vw-card"><h3>Editor <span class="vw-right vw-hint" id="edstat">the graph of a finished run</span></h3>
+    <div class="vw-row"><button class="vw-btn primary small" id="edload" title="the shown run's pose graph (runs started here dump it)">Load graph</button>
+      <button class="vw-btn small" id="edundo" title="undo the last edit">&#8630; Undo</button><button class="vw-btn small" id="edredo">&#8631; Redo</button>
+      <label class="vw-switch" title="re-optimise after every edit"><input type="checkbox" id="edauto" checked> optimise</label>
+      <button class="vw-btn small" id="edexport" title="write edited.tum and score it">Export &amp; score</button></div>
+    <div class="vw-row">pick in 3D <span class="vw-seg" id="edmode"><button data-v="off" class="on">off</button><button data-v="event">event</button>
+      <button data-v="submap">submap</button></span><button class="vw-btn small ghost" id="edclear">clear A/B</button></div>
+    <table class="vw-kv"><tr><td><i class="vw-dot" style="background:#257de0"></i>A</td><td id="slotA">–</td></tr>
+      <tr><td><i class="vw-dot" style="background:#c026d3"></i>B</td><td id="slotB">–</td></tr></table>
+    <div class="vw-row"><b class="vw-hint">events</b>
+      <button class="vw-btn small" id="edaccept" title="A's match into the graph as a trusted loop edge">Accept A</button>
+      <button class="vw-btn small" id="edreject" title="A's loop edge out of the graph">Reject A</button>
+      <button class="vw-btn small" id="edpair" title="both A and B into the graph: a manual confirmation of two matches that agree">Pair A + B</button></div>
+    <div class="vw-row"><b class="vw-hint">submaps</b> nudge B
+      <button class="vw-btn small" data-n="-0.5,0,0">&larr;</button><button class="vw-btn small" data-n="0.5,0,0">&rarr;</button>
+      <button class="vw-btn small" data-n="0,0.5,0">&uarr;</button><button class="vw-btn small" data-n="0,-0.5,0">&darr;</button>
+      <button class="vw-btn small" data-n="0,0,2">&#10226;</button><button class="vw-btn small" data-n="0,0,-2">&#10227;</button>
+      <span class="vw-hint">0.5 m / 2&deg;</span></div>
+    <div class="vw-row"><button class="vw-btn small" id="edalign" title="point-to-line ICP of B against A from the nudged pose; preview in magenta">Align (ICP)</button>
+      <button class="vw-btn small primary" id="edadd" title="the aligned loop into the graph (trusted)">Add loop</button><span class="vw-hint" id="edicp"></span></div>
+    <div class="vw-hint" id="edscore"></div>
+    <div class="vw-hint" id="edmanual"></div>
+  </div>
   <div class="vw-card"><h3>Shown on the map</h3><div class="vw-grid2" id="legend"></div></div>
-  <div class="vw-card"><h3>Events <span class="vw-right vw-hint">newest first · click: focus</span></h3>
+  <div class="vw-card"><h3>Events <span class="vw-right vw-hint">click: A · shift-click: B</span></h3>
+    <div class="vw-row"><span class="vw-seg" id="evfilter"><button data-v="all" class="on">all</button><button data-v="graph">in graph</button>
+      <button data-v="out">not in graph</button></span></div>
     <div class="vw-scroll"><table class="vw-table" id="looptab"><thead><tr><th class="l">outcome</th><th class="l">trigger</th><th>scan</th><th>time s</th>
-      <th>corr cm</th><th>d&theta; &deg;</th></tr></thead><tbody></tbody></table></div></div>
+      <th>corr cm</th><th>d&theta; &deg;</th><th>graph</th></tr></thead><tbody></tbody></table></div></div>
 </section>
 
 <section class="vw-pane" id="tab-map">

@@ -24,7 +24,11 @@ from pathlib import Path
 
 import numpy as np
 
-from viser_webui import ApiError, PerfMonitor, Views, WebUI
+import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from loop_editor import Editor  # noqa: E402
+from viser_webui import ApiError, PerfMonitor, Views, WebUI  # noqa: E402
 
 HERE = Path(__file__).resolve().parent
 KINDS = {"ok": ((22, 163, 74), "accepted"), "degen": ((8, 145, 178), "corridor match"), "held": ((217, 119, 6), "held (big)"),
@@ -69,6 +73,8 @@ class Feed:
         self.n, self.t0, self.t1, self.framework = 1, 0.0, 1.0, "ours"
         self.last, self.stats, self.ended = None, {}, False
         self.sm: dict[int, np.ndarray] = {}
+        self.sm_origin: dict[int, int] = {}  # submap -> its origin keyframe (the pose graph's node)
+        self.start_params: dict = {}
         self.poses: list[tuple[float, float, float]] = []
         self.traj: list[tuple[float, float]] = []
         self.loops: list[dict] = []
@@ -152,6 +158,7 @@ class Feed:
             self.n, self.t0, self.t1 = e.get("n", 1), e.get("t0", 0.0), e.get("t1", 1.0)
             self.perfmon.reset(self.t0)
             self.framework = e.get("framework", "ours")
+            self.start_params = e.get("params") or {}
             if self.framework == "cartographer":
                 self.display["show"]["ok"] = True
         elif k == "prog":
@@ -166,6 +173,8 @@ class Feed:
             if p.shape[1] == 2:
                 p = np.c_[p, np.zeros(len(p), np.float32)]
             self.sm[e["id"]] = p
+            if "o" in e:
+                self.sm_origin[e["id"]] = int(e["o"])
             self.dirty_sm.add(e["id"])
         elif k == "poses":
             pd, td = e.get("pd", 3), e.get("td", 2)
@@ -333,6 +342,9 @@ class Feed:
                     "loops": len(self.loops), "sel": self.sel, "size": self.map_size(), "display": self.display}
 
 
+    def params(self):
+        return self.start_params
+
     def loop_rows(self, limit=300):
         with self.lock:
             rows = []
@@ -379,6 +391,44 @@ def main():
         return ((e["x"] - 8 * math.cos(e["th"]), e["y"] - 8 * math.sin(e["th"]), 6.0), (e["x"], e["y"], 0.0))
 
     views.add("robot", robot_view)
+    editor = Editor(ui, feed, runs, mod)
+
+    # ---- the loop editor -------------------------------------------------------------------------------------
+    def edit(fn):
+        def run(b):
+            with editor.lock:
+                out = fn(b)
+            ui.publish("editor", editor.status())
+            return out
+        return run
+
+    ui.post("/api/edit/load")(edit(lambda b: editor.load()))
+    ui.get("/api/edit/status")(lambda q: editor.status())
+    ui.get("/api/edit/events")(lambda q: editor.event_rows())
+    ui.post("/api/edit/mode")(edit(lambda b: (setattr(editor, "mode", b.get("mode", "off")
+                                                      if b.get("mode") in ("off", "event", "submap") else "off"), editor.status())[1]))
+    ui.post("/api/edit/pick")(edit(lambda b: (editor.put({"kind": "event", "n": int(b["n"]), **{k: feed.loops[int(b["n"])].get(k) for k in ("k", "i", "sm")},
+                                                          "x": feed.loops[int(b["n"])]["p"][0], "y": feed.loops[int(b["n"])]["p"][1]},
+                                                         b.get("slot")), editor.status())[1]))
+    ui.post("/api/edit/clear")(edit(lambda b: (editor.slots.update(A=None, B=None), editor._mark(), editor._clear_preview(),
+                                               setattr(editor, "icp", None), editor.status())[-1]))
+    ui.post("/api/edit/accept")(edit(lambda b: editor.accept(b.get("slot", "A"))))
+    ui.post("/api/edit/reject")(edit(lambda b: editor.reject(b.get("slot", "A"))))
+    ui.post("/api/edit/pair")(edit(lambda b: editor.pair()))
+
+    def nudge(b):
+        d = np.array([float(b.get("dx", 0)), float(b.get("dy", 0)), math.radians(float(b.get("dth_deg", 0)))])
+        editor.nudge = d if b.get("set") else editor.nudge + d
+        return editor.align(refine=bool(b.get("refine", False)))
+
+    ui.post("/api/edit/nudge")(edit(nudge))
+    ui.post("/api/edit/align")(edit(lambda b: editor.align(refine=True)))
+    ui.post("/api/edit/add")(edit(lambda b: editor.add_manual()))
+    ui.post("/api/edit/undo")(edit(lambda b: editor.undo()))
+    ui.post("/api/edit/redo")(edit(lambda b: editor.redo()))
+    ui.post("/api/edit/auto")(edit(lambda b: (setattr(editor, "auto", bool(b.get("on", True))), editor.status())[1]))
+    ui.post("/api/edit/optimise")(edit(lambda b: editor.after(optimise=True)))
+    ui.post("/api/edit/export")(edit(lambda b: editor.export()))
 
     @ui.get("/api/datasets")
     def datasets(_q):
