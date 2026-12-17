@@ -49,6 +49,42 @@ vw.on("progress", (d) => console.log(d.i));       // server-sent events
 `panel.html` is inserted into the page's side panel; `panel.css` and `panel.js` (and any other file in `static`) are
 served under `/static/`. `ui.set_camera(position, look_at, up)` moves every open page's camera.
 
+### Panel components
+
+Plain HTML with the shell's classes (shell.css); shell.js wires the interactive ones:
+
+```html
+<div class="vw-topbar">                      <!-- sticky tool bar -->
+  <div class="vw-brand"><span class="vw-logo">◆</span> My app</div>
+  <button class="vw-btn primary">▶ Start</button> <button class="vw-btn danger">■ Stop</button>
+  <span class="vw-pill ok">live</span>
+</div>
+<nav class="vw-tabs"><button data-tab="run">Run</button><button data-tab="perf">Performance</button></nav>
+<section class="vw-pane" id="tab-run">        <!-- shown with its tab; the last tab is remembered -->
+  <div class="vw-card"><h3>Settings</h3>
+    <span class="vw-seg" id="mode"><button data-v="a" class="on">A</button><button data-v="b">B</button></span>
+    <label class="vw-switch"><input type="checkbox"> real time</label>
+    <table class="vw-kv">...</table>
+  </div>
+</section>
+<section class="vw-pane" id="tab-perf"><canvas class="vw-plot" id="plot"></canvas></section>
+```
+
+```js
+vw.seg(document.getElementById("mode"));          // "a"; a .vw-seg fires "change"
+vw.tab("perf"); vw.onTab((name) => ...);
+vw.plot(canvas, [{ name: "cycle", color: "#257de0", xs, ys }], { ylog: true, hline: [{ y: 30, label: "budget" }] });
+```
+
+Also `.vw-pill` (`.ok .warn .bad .info`), `.vw-table` (sticky header, `tr.sel`), `.vw-bar` (progress), `.vw-grid2`,
+`.vw-scroll`, `.vw-hint`, `.vw-dot`.
+
+### One port or two
+
+`WebUI(viser_mode="proxy")` (the default) serves viser under `/viser/` on the page's own port. `viser_mode="direct"`
+loads viser from its own port instead (two ports, no proxy): the panel is ordinary HTML in both cases, never part of
+viser.
+
 ## How it works
 
 - **One port.** viser runs on an internal port (127.0.0.1) and is reached through this server under `/viser/`: plain
@@ -71,7 +107,12 @@ with markers at both ends, the live scan and the robot. The panel can:
 - show progress, counters, map size (width × height, smallest rectangle, explored area) and the loop events (a click
   focuses the camera and highlights the matched submap);
 - set the display (colouring by submap or height, point size, which loop outcomes to show) and the views
-  (top/front/side/iso/robot).
+  (top/front/side/iso/robot);
+- run SLAM in **real time**: scans are released at their log time (× a speed), as a live sensor would deliver them,
+  and the Performance tab plots the cycle time per scan against its budget (the time to the next scan), the speed
+  achieved against the target, and the lag behind the sensor (producer: `ct_frontend --realtime S`, "perf" events).
+
+The panel has a top bar (the run shown, its status, start / replay / stop) and tabs: Run, Performance, Loops, Map.
 
 ```
 python examples/slam_viewer/app.py --port 8097 --slam-viewer <folder with the run manager's server.py>

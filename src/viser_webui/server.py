@@ -17,11 +17,13 @@ into the shell's <aside>) on the right. viser's own control panel is minimised: 
 is ordinary HTML, CSS and JavaScript (served from `static` under /static/), talking to Python through a JSON API and
 server-sent events (window.vw.api / window.vw.on, see static/shell.js).
 
-One port. viser runs on an internal port (127.0.0.1) and is reached under /viser/: plain requests are forwarded with
+Two ways to reach viser (viser_mode). "proxy" (the default), one port: viser runs on an internal port (127.0.0.1) and is reached under /viser/: plain requests are forwarded with
 "Connection: close", the websocket upgrade is piped byte for byte, and viser's client connects its websocket to its
 own page URL, so /viser/ works without changes to viser. The proxy marks the websocket with a secret of this run, and
-viser closes any websocket without it, so its internal port is no way around the checks below. (The design follows
-robot_studio's studio/web.py.)
+viser closes any websocket without it, so its internal port is no way around the checks below. "direct", two ports:
+the page loads viser from its own port (viser_port, bound like this server), with no proxy and no websocket check
+(for setups that serve viser themselves, or where the proxy is in the way). The panel is ordinary HTML either way,
+not part of viser. (The design follows robot_studio's studio/web.py.)
 
 Local only. Bound to 127.0.0.1 by default. Every request must name the server by an IP address or "localhost" (a
 DNS-rebinding page names it by its own domain); a request from a page must come from this server's own origin; a POST
@@ -66,18 +68,22 @@ class WebUI:
 
     def __init__(self, title: str = "viser web UI", panel: str | Path | None = None, static: str | Path | None = None,
                  host: str = "127.0.0.1", port: int = 8096, viser_port: int = 0, panel_width: int = 380,
-                 brand_color: tuple[int, int, int] = (37, 125, 224), up: str = "+z", verbose: bool = False):
-        self.title, self.host, self.port, self.panel_width = title, host, port, panel_width
+                 brand_color: tuple[int, int, int] = (37, 125, 224), up: str = "+z", verbose: bool = False,
+                 viser_mode: str = "proxy"):
+        if viser_mode not in ("proxy", "direct"):
+            raise ValueError('viser_mode: "proxy" (one port) or "direct" (viser on its own port)')
+        self.title, self.host, self.port, self.panel_width, self.viser_mode = title, host, port, panel_width, viser_mode
         self.panel = Path(panel) if panel else None
         self.static = Path(static) if static else (self.panel.parent if self.panel else None)
-        self.viser = viser.ViserServer(host="127.0.0.1", port=viser_port or _free_port(), label=title, verbose=verbose)
+        vhost = "127.0.0.1" if viser_mode == "proxy" else host
+        self.viser = viser.ViserServer(host=vhost, port=viser_port or _free_port(), label=title, verbose=verbose)
         self.viser.scene.set_up_direction(up)
         self.viser.gui.configure_theme(show_share_button=False, brand_color=brand_color, show_logo=False)
         self.viser.gui.main_panel.minimize()  # the controls live in the side panel
         self.scene = self.viser.scene
         self.token = secrets.token_urlsafe(24)  # the page's: every POST carries it
         self.secret = secrets.token_urlsafe(24)  # the proxy's mark on viser's websocket
-        self.guarded = _guard_viser(self.viser, self.secret)
+        self.guarded = _guard_viser(self.viser, self.secret) if viser_mode == "proxy" else False
         self._routes: dict[tuple[str, str], Callable] = {}
         self._subs: list[queue.Queue] = []
         self._subs_lock = threading.Lock()
@@ -164,7 +170,9 @@ class WebUI:
         panel = self.panel.read_text() if self.panel else "<p>no panel</p>"
         shell = (HERE / "static" / "shell.html").read_text()
         return (shell.replace("{{TITLE}}", html.escape(self.title)).replace("{{TOKEN}}", self.token)
-                .replace("{{PANEL_WIDTH}}", str(int(self.panel_width))).replace("{{PANEL}}", panel)).encode()
+                .replace("{{PANEL_WIDTH}}", str(int(self.panel_width)))
+                .replace("{{VISER}}", "/viser/" if self.viser_mode == "proxy" else f":{self.viser.get_port()}")
+                .replace("{{PANEL}}", panel)).encode()
 
 
 def _free_port() -> int:
@@ -265,7 +273,7 @@ class _Handler(BaseHTTPRequestHandler):
         if path == "/viser":
             return self._send(301, b"", "text/plain", {"Location": "/viser/"})
         if path.startswith("/viser/"):
-            return self._proxy()
+            return self._proxy() if self.ui.viser_mode == "proxy" else self._json({"error": "viser is on its own port"}, 404)
         if path in ("/", "/index.html"):
             return self._send(200, self.ui.page(), TYPES[".html"])
         if path.startswith("/vw/"):

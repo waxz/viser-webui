@@ -72,6 +72,7 @@ class Feed:
         self.poses: list[tuple[float, float, float]] = []
         self.traj: list[tuple[float, float]] = []
         self.loops: list[dict] = []
+        self.perf: list[dict] = []  # --realtime / timing: cycle time, budget, lag, speed (a few a second)
         self.sel = -1
         self.dirty_sm: set[int] = set()
         self.dirty_poses = self.dirty_traj = self.dirty_loops = True
@@ -179,6 +180,8 @@ class Feed:
             e["src"] = e.get("src", "fixed")
             self.loops.append(e)
             self.dirty_loops = True
+        elif k == "perf":
+            self.perf.append(e)
         elif k == "end":
             self.ended = True
 
@@ -322,7 +325,30 @@ class Feed:
                     "n": self.n, "t0": self.t0, "t1": self.t1,
                     "prog": {k: e[k] for k in ("i", "t", "el", "x", "y", "th")} if e else None,
                     "stats": {k: v for k, v in self.stats.items() if k != "e"}, "submaps": len(self.sm),
-                    "loops": len(self.loops), "sel": self.sel, "size": self.map_size(), "display": self.display}
+                    "loops": len(self.loops), "sel": self.sel, "size": self.map_size(), "display": self.display,
+                    "perf": self.perf_summary()}
+
+    def perf_summary(self):
+        """The last few seconds: cycle time (mean of the windows, worst), budget, lag, speed and its target."""
+        P = self.perf[-12:]
+        if not P:
+            return None
+        n = sum(p["n"] for p in P)
+        return {"cyc_ms": sum(p["cyc_ms"] * p["n"] for p in P) / n, "cyc_max_ms": max(p["cyc_max_ms"] for p in P),
+                "budget_ms": sum(p["budget_ms"] * p["n"] for p in P) / n, "lag_s": P[-1]["lag_s"],
+                "speed": (P[-1]["t"] - P[0]["t"]) / max(P[-1]["el"] - P[0]["el"], 1e-6) if len(P) > 1 else P[-1]["speed"],
+                "target": P[-1]["target"],
+                "over": sum(1 for p in self.perf if p["cyc_max_ms"] > p["budget_ms"]), "windows": len(self.perf)}
+
+    def perf_series(self, limit=900):
+        with self.lock:
+            P = self.perf[-limit:]
+            k = 8  # the speed over ~2 s (8 windows): single windows jump with the log's uneven scan spacing
+            speed = [(P[j]["t"] - P[max(0, j - k)]["t"]) / max(P[j]["el"] - P[max(0, j - k)]["el"], 1e-6) if j else P[0]["speed"]
+                     for j in range(len(P))]
+            return {"t": [p["t"] - self.t0 for p in P], "cyc": [p["cyc_ms"] for p in P], "cmax": [p["cyc_max_ms"] for p in P],
+                    "budget": [p["budget_ms"] for p in P], "lag": [p["lag_s"] for p in P], "speed": speed,
+                    "target": P[-1]["target"] if P else 0}
 
     def loop_rows(self, limit=300):
         with self.lock:
@@ -371,6 +397,10 @@ def main():
     @ui.get("/api/state")
     def state(_q):
         return feed.state()
+
+    @ui.get("/api/perf")
+    def perf(_q):
+        return feed.perf_series()
 
     @ui.get("/api/loops")
     def loops(_q):
@@ -477,6 +507,8 @@ def main():
             if not ui.clients:
                 continue
             ui.publish("state", feed.state())
+            if feed.perf:
+                ui.publish("perf", feed.perf_series())
             if len(feed.loops) != n_sent or feed.sel != getattr(pump, "sel", None):
                 n_sent, pump.sel = len(feed.loops), feed.sel
                 ui.publish("loops", feed.loop_rows())

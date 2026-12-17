@@ -41,7 +41,7 @@ def req(ui, method, path, body=None, headers=None):
 
 def test_page_has_panel_and_token(ui):
     s, b = req(ui, "GET", "/")
-    assert s == 200 and b"hello panel" in b and b'src="/viser/"' in b
+    assert s == 200 and b"hello panel" in b and b'data-viser="/viser/"' in b
     assert re.search(rb'name="vw-token" content="([^"]+)"', b).group(1).decode() == ui.token
 
 
@@ -90,3 +90,17 @@ def test_events(ui):
     ui.publish("tick", {"n": 1})
     t.join(5)
     assert got == [{"n": 1}]
+
+
+def test_direct_mode_two_ports(tmp_path):
+    (tmp_path / "panel.html").write_text("<p>p</p>")
+    ui = WebUI(title="direct", panel=tmp_path / "panel.html", port=0, viser_mode="direct").start()
+    try:
+        s, b = req(ui, "GET", "/")
+        assert f'data-viser=":{ui.viser.get_port()}"'.encode() in b
+        assert req(ui, "GET", "/viser/")[0] == 404  # no proxy: viser is on its own port
+        c = http.client.HTTPConnection("127.0.0.1", ui.viser.get_port(), timeout=10)
+        c.request("GET", "/")
+        assert c.getresponse().status == 200
+    finally:
+        ui.stop()
