@@ -28,7 +28,7 @@ import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from loop_editor import Editor  # noqa: E402
-from viser_webui import ApiError, PerfMonitor, Views, WebUI  # noqa: E402
+from viser_webui import ApiError, File, PerfMonitor, Views, WebUI  # noqa: E402
 
 HERE = Path(__file__).resolve().parent
 KINDS = {"ok": ((22, 163, 74), "accepted"), "degen": ((8, 145, 178), "corridor match"), "held": ((217, 119, 6), "held (big)"),
@@ -86,15 +86,23 @@ class Feed:
         self.frames: dict[int, object] = {}
         self.size = None
         self.size_at = 0.0
+        self.record, self.paused, self.anchor, self.replay_t = None, False, None, None
+        self.framed = False  # a newly shown run is framed once its trajectory appears
 
-    def open(self, run: str, speed: float = 0.0):
+    def open(self, run: str, speed: float = 0.0, record: Path | None = None):
+        """Show a run (live: follows it while it runs) or replay it (speed > 0: paced by the log's time); or replay a
+        record file (an exported run). A replay reads the recorded events: no SLAM runs."""
         self.close()
         with self.lock:
             self._clear_scene()
-            self.reset(run, speed)
+            self.reset(run if record is None else f"record:{record.name}", speed)
+            self.record = record
             self.perfmon.reset()
+            self.paused = False
+            self.anchor = None  # replay clock: (wall time, log time) it runs from
+            self.replay_t = None
         self.stop_flag = threading.Event()
-        self.thread = threading.Thread(target=self._read, args=(run, speed, self.stop_flag), daemon=True)
+        self.thread = threading.Thread(target=self._read, args=(run, record, self.stop_flag), daemon=True)
         self.thread.start()
 
     def close(self):
@@ -103,14 +111,36 @@ class Feed:
             self.thread.join(2)
         self.thread = None
 
+    def set_speed(self, speed: float):
+        with self.lock:
+            if self.replay_t is not None:
+                self.anchor = (time.time(), self.replay_t)  # keep the position, change the pace
+            self.speed = speed
+
+    def pause(self, on: bool):
+        with self.lock:
+            self.paused = on
+            if not on and self.replay_t is not None:
+                self.anchor = (time.time(), self.replay_t)
+
     # ---- reading the events --------------------------------------------------------------------------------------
-    def _read(self, run, speed, stop):
+    def _lines(self, run, record, stop):
+        """The event lines: a record file (gzip), or a run's events.jsonl, followed while the run runs."""
+        if record is not None:
+            import gzip
+
+            with gzip.open(record, "rb") as fh:
+                for ln in fh:
+                    if stop.is_set():
+                        return
+                    yield ln
+            return
         f = self.runs.runs_dir / run / "events.jsonl"
         for _ in range(100):
             if f.exists() or stop.is_set():
                 break
             time.sleep(0.1)
-        pos, buf, t_first, w0, last_draw = 0, b"", None, time.time(), 0.0
+        pos, buf = 0, b""
         while not stop.is_set():
             chunk = b""
             if f.exists():
@@ -122,35 +152,51 @@ class Feed:
                 buf += chunk
                 lines = buf.split(b"\n")
                 buf = lines[-1]
-                for ln in lines[:-1]:
-                    if stop.is_set():
-                        return
-                    try:
-                        e = json.loads(ln)
-                    except ValueError:
-                        continue
-                    if speed > 0 and e.get("e") == "prog":  # a replay: paced by the log's time
-                        if t_first is None:
-                            t_first = e["t"]
-                        wait = w0 + (e["t"] - t_first) / speed - time.time()
-                        if wait > 0:
-                            self._draw()
-                            stop.wait(min(wait, 2.0))
-                            if wait > 2.0:
-                                w0 -= wait - 2.0
-                    with self.lock:
-                        self._event(e)
-                    if time.time() - last_draw > 0.2:
-                        self._draw()
-                        last_draw = time.time()
+                yield from lines[:-1]
                 continue
-            self._draw()
-            if speed > 0 or self.ended or self.runs.status(run) != "running":
-                with self.lock:
-                    self.ended = True
-                self._draw()
+            if self.speed > 0 or self.ended or self.runs.status(run) != "running":
                 return
+            yield None  # nothing new: a moment to draw
             stop.wait(0.2)
+
+    def _read(self, run, record, stop):
+        last_draw = 0.0
+        for ln in self._lines(run, record, stop):
+            if stop.is_set():
+                return
+            if ln is None:
+                self._draw()
+                continue
+            try:
+                e = json.loads(ln)
+            except ValueError:
+                continue
+            if self.speed > 0 and e.get("e") == "prog":  # a replay: paced by the log's time
+                while not stop.is_set():
+                    with self.lock:
+                        if self.paused:
+                            wait = 0.1
+                        else:
+                            if self.anchor is None:
+                                self.anchor = (time.time(), e["t"])
+                            w0, ta = self.anchor
+                            wait = w0 + (e["t"] - ta) / self.speed - time.time()
+                            if wait > 2.0:  # a long pause in the log (the robot stopped): do not wait it out
+                                self.anchor = (w0 - (wait - 2.0), ta)
+                                wait = 2.0
+                    if wait <= 0:
+                        break
+                    self._draw()
+                    stop.wait(min(wait, 0.2))
+                self.replay_t = e["t"]
+            with self.lock:
+                self._event(e)
+            if time.time() - last_draw > 0.2:
+                self._draw()
+                last_draw = time.time()
+        with self.lock:
+            self.ended = True
+        self._draw()
 
     def _event(self, e):
         k = e.get("e")
@@ -246,6 +292,9 @@ class Feed:
                         P = self.poses[i]
                         f.position, f.wxyz = (P[0], P[1], 0.0), quat_z(P[2])
                 self.dirty_poses = False
+            if not self.framed and len(self.traj) > 5 and getattr(self, "on_first_map", None):
+                self.framed = True
+                threading.Thread(target=self.on_first_map, daemon=True).start()
             if self.dirty_traj and len(self.traj) > 1:
                 t = np.asarray(self.traj, np.float32)
                 seg = np.stack([np.c_[t[:-1], np.zeros(len(t) - 1)], np.c_[t[1:], np.zeros(len(t) - 1)]], 1)
@@ -336,6 +385,7 @@ class Feed:
         with self.lock:
             e = self.last
             return {"run": self.run, "framework": self.framework, "replay": self.speed, "ended": self.ended,
+                    "paused": self.paused, "replay_t": (self.replay_t - self.t0) if self.replay_t else None,
                     "n": self.n, "t0": self.t0, "t1": self.t1,
                     "prog": {k: e[k] for k in ("i", "t", "el", "x", "y", "th")} if e else None,
                     "stats": {k: v for k, v in self.stats.items() if k != "e"}, "submaps": len(self.sm),
@@ -371,6 +421,7 @@ def main():
     ap.add_argument("--slam-viewer", default="/mnt/disk-1/dev/ir-sim/usage/27_slam_comparison/slam_viewer",
                     help="the folder with the run manager (server.py)")
     ap.add_argument("--runs", default="/mnt/disk-1/datasets/slam_runs")
+    ap.add_argument("--records", default="/mnt/disk-1/datasets/slam_records", help="exported runs, for replay")
     ap.add_argument("--bin", default="cpp_frontend/build/ct_frontend")
     ap.add_argument("--input", action="append", default=[])
     ap.add_argument("--max-runs", type=int, default=2)
@@ -391,6 +442,14 @@ def main():
         return ((e["x"] - 8 * math.cos(e["th"]), e["y"] - 8 * math.sin(e["th"]), 6.0), (e["x"], e["y"], 0.0))
 
     views.add("robot", robot_view)
+
+    def frame_new():  # a newly shown run or record: top view on it
+        try:
+            views.show("top")
+        except ApiError:
+            pass
+
+    feed.on_first_map = frame_new
     editor = Editor(ui, feed, runs, mod)
 
     # ---- the loop editor -------------------------------------------------------------------------------------
@@ -452,7 +511,7 @@ def main():
         rid = str(b.get("run", ""))
         if not mod.NAME_RE.match(rid) or not (runs.runs_dir / rid / "meta.json").exists():
             raise ApiError("no such run")
-        feed.open(rid, float(b.get("speed") or 0))
+        feed.open(rid, 0.0)
         return {}
 
     @ui.post("/api/start")
@@ -463,16 +522,94 @@ def main():
 
     @ui.post("/api/stop")
     def stop(_b):
-        """A replay: stop it (the map stays). A live run started here: stop the run."""
-        if feed.speed > 0 and not feed.ended:
-            feed.close()
-            with feed.lock:
-                feed.ended = True
-            return {"stopped": "replay"}
-        if feed.run and runs.status(feed.run) == "running":
+        """Stop the shown SLAM run (a run started here)."""
+        if feed.run and not feed.run.startswith("record:") and runs.status(feed.run) == "running":
             runs.stop(feed.run)
             return {"stopped": "run"}
-        raise ApiError("nothing to stop")
+        raise ApiError("no SLAM run going")
+
+    # ---- replay: a run's or a record's events, paced; no SLAM runs -------------------------------------------------
+    records = Path(a.records)
+    records.mkdir(parents=True, exist_ok=True)
+
+    def record_path(name):
+        if not mod.NAME_RE.match(name.replace(".rec.jsonl.gz", "")) or not name.endswith(".rec.jsonl.gz"):
+            raise ApiError("no such record")
+        p = records / name
+        if not p.exists():
+            raise ApiError("no such record")
+        return p
+
+    @ui.post("/api/replay")
+    def replay(b):
+        speed = float(b.get("speed") or 20)
+        if not 0 < speed <= 1000:
+            raise ApiError("speed: above 0, at most 1000")
+        if b.get("record"):
+            feed.open(None, speed, record=record_path(str(b["record"])))
+        else:
+            rid = str(b.get("run", ""))
+            if not mod.NAME_RE.match(rid) or not (runs.runs_dir / rid / "events.jsonl").exists():
+                raise ApiError("no such run")
+            feed.open(rid, speed)
+        return {}
+
+    @ui.post("/api/replay/pause")
+    def replay_pause(b):
+        feed.pause(bool(b.get("on", True)))
+        return {}
+
+    @ui.post("/api/replay/speed")
+    def replay_speed(b):
+        sp = float(b.get("speed") or 0)
+        if not 0 < sp <= 1000:
+            raise ApiError("speed: above 0, at most 1000")
+        feed.set_speed(sp)
+        return {}
+
+    @ui.post("/api/replay/stop")
+    def replay_stop(_b):
+        if not (feed.speed > 0 and not feed.ended):
+            raise ApiError("no replay going")
+        feed.close()
+        with feed.lock:
+            feed.ended = True
+        feed._draw()
+        return {}
+
+    @ui.get("/api/records")
+    def list_records(_q):
+        out = []
+        for p in sorted(records.glob("*.rec.jsonl.gz"), key=lambda x: x.stat().st_mtime, reverse=True):
+            out.append({"name": p.name, "bytes": p.stat().st_size, "created": time.strftime("%Y-%m-%d %H:%M", time.localtime(p.stat().st_mtime))})
+        return out
+
+    @ui.post("/api/record/export")
+    def export_record(b):
+        """A run as one file for replay: its meta, its events, its pose graph (gzip, JSON lines)."""
+        import gzip
+
+        rid = str(b.get("run") or feed.run or "")
+        if not mod.NAME_RE.match(rid) or not (runs.runs_dir / rid / "events.jsonl").exists():
+            raise ApiError("no such run (a record is exported from a run)")
+        if runs.status(rid) == "running":
+            raise ApiError("the run is still going: export it when it has ended")
+        run = runs.runs_dir / rid
+        out = records / f"{rid}.rec.jsonl.gz"
+        meta = json.loads((run / "meta.json").read_text())
+        with gzip.open(out, "wb", compresslevel=6) as g:
+            g.write(json.dumps({"e": "record", "run": rid, "meta": meta, "exported": time.strftime("%Y-%m-%d %H:%M:%S")}).encode() + b"\n")
+            with open(run / "events.jsonl", "rb") as fh:
+                for ln in fh:
+                    g.write(ln)
+            if (run / "graph.txt").exists():
+                g.write(json.dumps({"e": "graph", "text": (run / "graph.txt").read_text()}).encode() + b"\n")
+        return {"name": out.name, "bytes": out.stat().st_size}
+
+    @ui.get("/api/record/download")
+    def download_record(q):
+        p = record_path(str(q.get("name", "")))
+        return File(p, p.name, "application/gzip")
 
     @ui.get("/api/score")
     def score(_q):

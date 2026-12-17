@@ -9,25 +9,39 @@ const fmt = (v, k = 0) => (v === null || v === undefined ? "–" : Number(v).toF
 const err = (e) => alert(e.message || e);
 
 // ---- runs and the top bar ----------------------------------------------------------------------------------------
+let records = [];
 async function refreshRuns() {
-  runs = await vw.api("/api/runs");
+  [runs, records] = await Promise.all([vw.api("/api/runs"), vw.api("/api/records").catch(() => [])]);
   const sel = $("#runsel"), cur = S && S.run;
-  sel.innerHTML = runs.map((r) => `<option value="${r.id}">${r.status === "running" ? "● " : ""}${r.framework === "cartographer" ? "[carto] " : ""}${r.id}</option>`).join("");
+  sel.innerHTML = runs.map((r) => `<option value="${r.id}">${r.status === "running" ? "● " : ""}${r.framework === "cartographer" ? "[carto] " : ""}${r.id}</option>`).join("") +
+    (cur && cur.startsWith("record:") ? `<option value="${cur}">${cur}</option>` : "");
   if (cur) sel.value = cur;
+  // the replay tab: runs and records
+  const src = $("#rpsrc"), keep = src.value;
+  src.innerHTML = `<optgroup label="runs">${runs.filter((r) => r.status !== "running").map((r) => `<option value="run:${r.id}">${r.id}</option>`).join("")}</optgroup>` +
+    `<optgroup label="records">${records.map((r) => `<option value="rec:${r.name}">${r.name}</option>`).join("")}</optgroup>`;
+  if (keep) src.value = keep; else if (cur && !cur.startsWith("record:")) src.value = "run:" + cur;
+  $("#rectab tbody").innerHTML = records.map((r) => `<tr><td class="l" style="white-space: nowrap"><button class="vw-btn small" data-rp="${r.name}" title="replay">&#9654;</button> ` +
+    `<a class="vw-btn small" href="/api/record/download?name=${encodeURIComponent(r.name)}" download title="download">&#8681;</a></td>` +
+    `<td class="l" style="white-space: normal">${r.name.replace(".rec.jsonl.gz", "")}<div class="vw-hint">${r.created} · ${(r.bytes / 1e6).toFixed(1)} MB</div></td></tr>`).join("") ||
+    `<tr><td class="l vw-hint" colspan="3">no records yet: export a finished run</td></tr>`;
+  for (const b of $("#rectab").querySelectorAll("[data-rp]")) b.onclick = () => replay("rec:" + b.dataset.rp);
   controls();
 }
 function controls() {
   const cur = runs.find((r) => S && r.id === S.run), live = cur && cur.status === "running";
   const replaying = S && S.replay > 0 && !S.ended;
-  $("#stopbtn").disabled = !(replaying || (live && !cur.external));
-  $("#replaybtn").disabled = !cur;
+  $("#stopbtn").disabled = !(live && !cur.external);
+  $("#rppause").disabled = $("#rpstop").disabled = !replaying;
+  $("#rppause").innerHTML = S && S.paused ? "&#9654; Resume" : "&#10074;&#10074; Pause";
   const st = $("#status");
   st.className = "vw-pill " + (replaying ? "info" : live ? "ok" : cur && cur.status === "failed" ? "bad" : "");
-  st.textContent = replaying ? `replay ${S.replay}×` : live ? `live ${cur.realtime ? cur.realtime + "×" : "max"}` : cur ? cur.status : "–";
+  st.textContent = replaying ? `replay ${S.replay}×${S.paused ? " (paused)" : ""}` :
+    live ? `live ${cur.realtime ? cur.realtime + "× " + (cur.frames || "") : "max"}` : cur ? cur.status : S && S.run ? "record" : "–";
+  $("#framesrow").style.opacity = Number($("#speed").value) > 0 ? 1 : 0.45;
 }
 $("#runsel").onchange = (e) => vw.api("/api/open", { run: e.target.value }).catch(err);
-// one speed for both: a new run's real-time speed (0: as fast as it goes) and a replay's pace (max: 1000x)
-$("#replaybtn").onclick = () => S && S.run && vw.api("/api/open", { run: S.run, speed: Number($("#speed").value) || 1000 }).catch(err);
+$("#speed").onchange = controls;
 $("#stopbtn").onclick = () => vw.api("/api/stop", {}).then(refreshRuns, err);
 $("#startbtn").onclick = async () => {
   const fw = vw.seg($("#fw"));
@@ -35,15 +49,37 @@ $("#startbtn").onclick = async () => {
   try {
     await vw.api("/api/start", { dataset: $("#ds").value, framework: fw, flags: fw === "ours" ? flags : [], params: {},
                                  label: $("#label").value || "run", segments: $("#segments").value.trim(),
-                                 realtime: Number($("#speed").value) });
+                                 realtime: Number($("#speed").value), frames: vw.seg($("#frames")) });
     await refreshRuns();
   } catch (e) { err(e); }
 };
 $("#fw").addEventListener("change", () => { for (const i of $("#flags").querySelectorAll("input")) i.disabled = vw.seg($("#fw")) !== "ours"; });
 
+// ---- replay ------------------------------------------------------------------------------------------------------
+function replay(src) {
+  const speed = Number($("#rpspeed").value), [kind, name] = [src.slice(0, 3), src.slice(4)];
+  return vw.api("/api/replay", kind === "rec" ? { record: name, speed } : { run: name, speed }).then(refreshRuns, err);
+}
+$("#rpplay").onclick = () => $("#rpsrc").value && replay($("#rpsrc").value);
+$("#rppause").onclick = () => vw.api("/api/replay/pause", { on: !(S && S.paused) }).catch(err);
+$("#rpstop").onclick = () => vw.api("/api/replay/stop", {}).catch(err);
+$("#rpspeed").onchange = () => { if (S && S.replay > 0 && !S.ended) vw.api("/api/replay/speed", { speed: Number($("#rpspeed").value) }).catch(err); };
+$("#rpexport").onclick = async () => {
+  try {
+    const r = await vw.api("/api/record/export", { run: S && S.run });
+    $("#rpexported").textContent = `${r.name} · ${(r.bytes / 1e6).toFixed(1)} MB`;
+    refreshRuns();
+  } catch (e) { err(e); }
+};
+
 // ---- state (twice a second) --------------------------------------------------------------------------------------
 vw.on("state", (s) => {
   S = s; controls();
+  if (s.replay > 0) {
+    const all = s.t1 - s.t0, at = s.replay_t || 0;
+    $("#rpbar").style.width = `${(100 * at / Math.max(all, 1e-6)).toFixed(1)}%`;
+    $("#rptext").textContent = `${s.run} · log ${at.toFixed(0)} / ${all.toFixed(0)} s · ${s.replay}×` + (s.paused ? " · paused" : "") + (s.ended ? " · end" : "");
+  }
   const e = s.prog;
   if (e) {
     const done = e.t - s.t0, all = s.t1 - s.t0;

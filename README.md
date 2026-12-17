@@ -127,8 +127,13 @@ with markers at both ends, the live scan and the robot. The panel can:
   focuses the camera and highlights the matched submap);
 - set the display (colouring by submap or height, point size, which loop outcomes to show) and the views
   (top/front/side/iso/robot);
-- run SLAM in **real time**: scans are released at their log time (× a speed), as a live sensor would deliver them;
-  when SLAM is behind it works on the newest scan and drops the older ones (`ct_frontend --realtime S`, "perf" events).
+- run SLAM in **real time**: scans are released at their log time (× a speed), as a live sensor would deliver them
+  (`ct_frontend --realtime S --realtime-mode M`, "perf" events). When SLAM is slower than the sensor: `step` (every
+  frame, frame by frame: the clock waits for SLAM, nothing is missed, the speed falls short), `latest` (a live system:
+  the newest frame, older ones dropped) or `queue` (every frame, the lag grows).
+- **replay** a run or an exported **record** (Replay tab): the recorded events, paced (1–1000×, changeable while it
+  plays), paused, stopped; no SLAM runs. A record is one gzip file (meta, events, pose graph), exported from a finished
+  run and downloadable.
   The Performance tab (the library's PerfMonitor) plots the cycle time per scan against the budget (the sensor's
   frame period / speed), the speed achieved against the target, the latency and the share of scans used.
 
@@ -139,8 +144,10 @@ with markers at both ends, the live scan and the robot. The panel can:
   that loop. Every edit re-optimises the 2-D pose graph (`graph_edit.py`: sparse Gauss-Newton, Cauchy on untrusted
   loops), can be undone, and can be scored and exported (edited.tum). A corridor match drops its along-axis part.
 
-The panel has a top bar (the run shown, its status, start / replay / stop, one speed for both, the viewpoints, the
-cycle time / budget badge) and tabs: Run, Performance, Loop closure, Map.
+The panel has a top bar (the run shown, its status, the viewpoints, the cycle time / budget badge) and tabs: Run (start
+and stop SLAM: speed, frame policy, options), Replay (runs and records), Performance, Loop closure, Map.
+
+Handlers can return `viser_webui.File(path)` to send a download instead of JSON.
 
 ```
 python examples/slam_viewer/app.py --port 8097 --slam-viewer <folder with the run manager's server.py>

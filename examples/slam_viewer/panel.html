@@ -1,20 +1,14 @@
 <div class="vw-topbar">
   <div class="vw-brand"><span class="vw-logo">◆</span> SLAM</div>
-  <select id="runsel" title="the run shown" style="max-width: 190px"></select>
+  <select id="runsel" title="the run shown (live while it runs)" style="max-width: 200px"></select>
   <span id="status" class="vw-pill">–</span>
-  <div style="flex-basis: 100%; height: 0"></div>
-  <button class="vw-btn primary" id="startbtn" title="run SLAM with the Run tab's settings, at the speed on the right">&#9654; Start</button>
-  <button class="vw-btn" id="replaybtn" title="replay the shown run's log at the speed on the right">&#10227; Replay</button>
-  <button class="vw-btn danger" id="stopbtn" title="stop the replay, or the running SLAM run">&#9632; Stop</button>
-  <select id="speed" title="speed, x the log's own time. Start: scans arrive like a live sensor at this speed (max: as fast as SLAM goes); Replay: the pace">
-    <option value="0">max</option><option value="1">1&times;</option><option value="2">2&times;</option><option value="5">5&times;</option>
-    <option value="10">10&times;</option><option value="20" selected>20&times;</option><option value="60">60&times;</option><option value="200">200&times;</option></select>
   <div style="flex-basis: 100%; height: 0"></div>
   <span id="views"></span>
   <span id="perfbadge" title="cycle time / budget"></span>
 </div>
 <nav class="vw-tabs">
   <button data-tab="run">Run</button>
+  <button data-tab="replay" title="play back a run or an exported record (no SLAM runs)">Replay</button>
   <button data-tab="perf" title="cycle time, real-time budget, lag and speed">Performance</button>
   <button data-tab="loops" title="every loop event; the interactive editor (accept, reject, pair, manual loops)">Loop closure <span class="vw-count" id="nloops">0</span></button>
   <button data-tab="map">Map</button>
@@ -26,7 +20,7 @@
     <div class="vw-hint" id="ptext" style="margin-top: 4px">–</div>
     <div class="vw-row"><button class="vw-btn small" id="scorebtn">Score</button><span id="score" class="vw-hint"></span></div>
   </div>
-  <div class="vw-card"><h3>New run</h3>
+  <div class="vw-card"><h3>SLAM run</h3>
     <div class="vw-row"><span class="vw-seg" id="fw"><button data-v="ours" class="on">ours</button><button data-v="cartographer">Cartographer</button></span></div>
     <div class="vw-row"><select id="ds"></select><input id="label" placeholder="label" size="10"></div>
     <div class="vw-grid2" id="flags">
@@ -36,9 +30,37 @@
       <label class="vw-switch"><input type="checkbox" value="--lc-free-side"> free side</label>
       <label class="vw-switch"><input type="checkbox" value="--lc-pair-info"> corridor-aware pairing</label>
     </div>
+    <div class="vw-row" title="a live sensor: each frame arrives at its log time (x this speed); max: as fast as SLAM goes">speed
+      <select id="speed"><option value="0">max</option><option value="1">1&times;</option><option value="2">2&times;</option>
+        <option value="5">5&times;</option><option value="10" selected>10&times;</option><option value="20">20&times;</option>
+        <option value="60">60&times;</option></select></div>
+    <div class="vw-row" id="framesrow">frames <span class="vw-seg" id="frames">
+      <button data-v="step" class="on" title="every frame, frame by frame: the sensor's clock waits for SLAM (nothing missed; the speed may fall short)">every frame (step)</button>
+      <button data-v="latest" title="a live system: when SLAM is behind it works on the newest frame and drops older ones">newest (drop)</button>
+      <button data-v="queue" title="every frame, queued: SLAM falls behind (the lag grows)">every frame (queue)</button></span></div>
     <div class="vw-row">segments <input id="segments" placeholder="all scans (e.g. 5118:5800,10999:11600)" size="27"></div>
+    <div class="vw-row"><button class="vw-btn primary" id="startbtn">&#9654; Start</button>
+      <button class="vw-btn danger" id="stopbtn" title="stop the shown SLAM run">&#9632; Stop</button></div>
   </div>
   <div class="vw-card"><h3>Counters</h3><table class="vw-kv" id="stats"></table></div>
+</section>
+
+<section class="vw-pane" id="tab-replay">
+  <div class="vw-card"><h3>Replay <span class="vw-right vw-hint">recorded events, paced; no SLAM runs</span></h3>
+    <div class="vw-row"><select id="rpsrc" style="max-width: 100%"></select></div>
+    <div class="vw-row">speed <select id="rpspeed"><option value="1">1&times;</option><option value="2">2&times;</option><option value="5">5&times;</option>
+      <option value="10">10&times;</option><option value="20" selected>20&times;</option><option value="60">60&times;</option>
+      <option value="200">200&times;</option><option value="1000">1000&times;</option></select>
+      <button class="vw-btn primary" id="rpplay">&#9654; Play</button><button class="vw-btn" id="rppause">&#10074;&#10074; Pause</button>
+      <button class="vw-btn danger" id="rpstop">&#9632; Stop</button></div>
+    <div class="vw-bar"><div id="rpbar"></div></div>
+    <div class="vw-hint" id="rptext" style="margin-top: 4px">–</div>
+  </div>
+  <div class="vw-card"><h3>Records <span class="vw-right vw-hint">a run as one file, for replay elsewhere</span></h3>
+    <div class="vw-row"><button class="vw-btn small" id="rpexport" title="the shown run: its events, meta and pose graph in one gzip file">Export the shown run</button>
+      <span class="vw-hint" id="rpexported"></span></div>
+    <div class="vw-scroll" style="max-height: 200px"><table class="vw-table" id="rectab"><thead><tr><th class="l"></th><th class="l">record</th></tr></thead><tbody></tbody></table></div>
+  </div>
 </section>
 
 <section class="vw-pane" id="tab-perf"><div id="perfpanel"></div></section>

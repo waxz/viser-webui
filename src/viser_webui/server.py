@@ -63,6 +63,13 @@ class ApiError(Exception):
         self.status = status
 
 
+class File:
+    """Return from a handler to send a file (a download) instead of JSON."""
+
+    def __init__(self, path: str | Path, filename: str | None = None, ctype: str = "application/octet-stream"):
+        self.path, self.filename, self.ctype = Path(path), filename or Path(path).name, ctype
+
+
 class WebUI:
     """viser plus your side panel, on one port. See the module docstring."""
 
@@ -311,6 +318,9 @@ class _Handler(BaseHTTPRequestHandler):
             return self._json({"error": str(e)}, e.status)
         except (ValueError, KeyError, TypeError, OSError, RuntimeError) as e:
             return self._json({"error": f"{type(e).__name__}: {e}"}, 400)
+        if isinstance(out, File):
+            name = "".join(ch for ch in out.filename if ch.isalnum() or ch in "._-") or "download"
+            return self._send(200, out.path.read_bytes(), out.ctype, {"Content-Disposition": f'attachment; filename="{name}"'})
         self._json({} if out is None else out)
 
     def _file(self, root: Path, rel: str) -> None:
