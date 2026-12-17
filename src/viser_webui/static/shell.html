@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="vw-token" content="{{TOKEN}}">
+<title>{{TITLE}}</title>
+<link rel="stylesheet" href="/vw/shell.css">
+<link rel="stylesheet" href="/static/panel.css" onerror="this.remove()">
+</head>
+<body style="--vw-panel: {{PANEL_WIDTH}}px">
+<div id="vw-app">
+  <main id="vw-view"><iframe id="vw-viser" title="3D view" src="/viser/"></iframe></main>
+  <div id="vw-splitter" title="drag to resize"></div>
+  <aside id="vw-panel">
+{{PANEL}}
+  </aside>
+</div>
+<script src="/vw/shell.js"></script>
+<script src="/static/panel.js"></script>
+</body>
+</html>

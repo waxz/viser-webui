@@ -1,0 +1,12 @@
+/* viser_webui shell: the 3D view (viser in an iframe), a splitter, the side panel. Panel styles: your panel.css. */
+:root { --vw-ink: #191919; --vw-muted: #666; --vw-line: #e3e3e3; --vw-bg: #fff; --vw-accent: #257de0; }
+* { box-sizing: border-box; }
+html, body { margin: 0; height: 100%; }
+body { font: 13px/1.4 system-ui, sans-serif; color: var(--vw-ink); overflow: hidden; }
+#vw-app { display: flex; height: 100vh; }
+#vw-view { flex: 1; min-width: 200px; position: relative; background: #f6f6f7; }
+#vw-viser { border: 0; width: 100%; height: 100%; display: block; }
+#vw-splitter { width: 5px; cursor: col-resize; background: var(--vw-line); flex: none; }
+#vw-splitter:hover, #vw-splitter.drag { background: var(--vw-accent); }
+#vw-panel { width: var(--vw-panel); flex: none; overflow-y: auto; background: var(--vw-bg); padding: 10px 12px; }
+body.vw-dragging iframe { pointer-events: none; }  /* the iframe would swallow the mouse while resizing */

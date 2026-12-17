@@ -1,0 +1,52 @@
+<h2>Runs</h2>
+<div class="runs" id="runs"></div>
+<div class="row ctl">
+  <button class="primary" id="startbtn" title="run SLAM on the dataset below, with the framework and options below">&#9654; Start SLAM</button>
+  <button id="replaybtn" title="replay the selected run's log at the chosen speed">&#10227; Replay</button>
+  <select id="speed"><option value="5">5&times;</option><option value="20" selected>20&times;</option><option value="60">60&times;</option>
+    <option value="200">200&times;</option><option value="1000">1000&times;</option></select>
+  <button id="stopbtn" title="stop the replay, or the running SLAM run">&#9632; Stop</button>
+</div>
+<div class="hint" id="modehint">–</div>
+
+<h2>New run</h2>
+<div class="row">framework:
+  <label><input type="radio" name="fw" value="ours" checked> ours</label>
+  <label><input type="radio" name="fw" value="cartographer"> Cartographer</label></div>
+<div class="row"><select id="ds"></select><input id="label" placeholder="label" size="10"></div>
+<div class="row" id="flags">
+  <label><input type="checkbox" value="--lc-adaptive" checked> adaptive</label>
+  <label><input type="checkbox" value="--lc-degenerate"> corridor matches</label>
+  <label><input type="checkbox" value="--lc-free-side"> free side</label>
+  <label><input type="checkbox" value="--fe-fix" checked> front-end fixes</label>
+  <label><input type="checkbox" value="--lc-pair-info"> corridor-aware pairing</label>
+</div>
+<div class="row">segments <input id="segments" placeholder="all scans (e.g. 5118:5800,10999:11600)" size="28"></div>
+
+<h2>Progress</h2>
+<div class="bar"><div id="pbar"></div></div>
+<div class="hint" id="ptext">–</div>
+<div class="row"><button id="scorebtn">Score</button><span id="score" class="hint"></span></div>
+
+<h2>View</h2>
+<div class="row" id="views">
+  <button data-v="top">Top</button><button data-v="front">Front</button><button data-v="side">Side</button>
+  <button data-v="iso">Iso</button><button data-v="robot">Robot</button></div>
+
+<h2>Map size</h2>
+<div id="mapsize" class="hint">–</div>
+
+<h2>Display</h2>
+<table class="kv">
+  <tr><td>map colouring</td><td><select id="colour"><option value="uniform">one colour</option><option value="submap">per submap</option>
+    <option value="height">by height</option></select></td></tr>
+  <tr><td>map point size (m)</td><td><input id="psize" type="number" step="0.01" min="0.01" max="1" value="0.06"></td></tr>
+  <tr><td>trajectory width (px)</td><td><input id="twidth" type="number" step="0.5" min="0.5" max="12" value="3"></td></tr>
+  <tr><td>live scan</td><td><input id="showscan" type="checkbox" checked></td></tr>
+</table>
+
+<h2>Loops <span class="hint" id="loopsum"></span></h2>
+<div class="legend" id="legend"></div>
+<div class="loopwrap"><table id="looptab"><thead><tr><th>outcome</th><th>trigger</th><th>scan</th><th>time s</th><th>corr cm</th><th>d&theta; &deg;</th></tr></thead>
+  <tbody></tbody></table></div>
+<table class="kv" id="stats"></table>

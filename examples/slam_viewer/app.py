@@ -1,0 +1,492 @@
+"""Example: a live SLAM viewer on viser_webui.
+
+    python examples/slam_viewer/app.py [--port 8097] [--slam-viewer DIR] [--runs DIR]
+
+The 3D view is viser: each submap's point cloud under a frame of its own (an optimisation only moves frames), the
+trajectory, the loop closures (line from where the keyframe was to where the match put it, markers at both ends), the
+live scan and the robot. The side panel (panel.html / panel.js) runs, replays and stops SLAM runs, shows progress,
+counters, map size and the loop events, and sets the display; Python drives the scene.
+
+Runs come from a SLAM producer that writes an event stream (events.jsonl: start, prog, sm, poses, loop, stats, end;
+the format of ir-sim's usage/27_slam_comparison/slam_viewer/README.md). Starting, stopping and scoring runs reuse that
+viewer's run manager (--slam-viewer: the folder with its server.py).
+"""
+
+from __future__ import annotations
+
+import argparse
+import importlib.util
+import json
+import math
+import threading
+import time
+from pathlib import Path
+
+import numpy as np
+
+from viser_webui import ApiError, WebUI
+
+HERE = Path(__file__).resolve().parent
+KINDS = {"ok": ((22, 163, 74), "accepted"), "degen": ((8, 145, 178), "corridor match"), "held": ((217, 119, 6), "held (big)"),
+         "big": ((220, 38, 38), "confirmed big"), "nb": ((156, 163, 175), "rejected: neighbourhood"),
+         "degen_big": ((147, 51, 234), "corridor: too big")}
+
+
+def load_run_manager(folder: Path):
+    spec = importlib.util.spec_from_file_location("slam_viewer_server", folder / "server.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def golden(i: int) -> tuple[int, int, int]:
+    h = (i * 137.508) % 360 / 60
+    c, m = 0.62, 0.18
+    x = c * (1 - abs(h % 2 - 1))
+    r, g, b = [(c, x, 0), (x, c, 0), (0, c, x), (0, x, c), (x, 0, c), (c, 0, x)][int(h) % 6]
+    return int(255 * (r + m)), int(255 * (g + m)), int(255 * (b + m))
+
+
+def quat_z(th: float) -> tuple[float, float, float, float]:
+    return (math.cos(th / 2), 0.0, 0.0, math.sin(th / 2))
+
+
+class Feed:
+    """One run's events -> the viser scene and the panel's state. Replays (paced) or follows a live run."""
+
+    def __init__(self, ui: WebUI, runs):
+        self.ui, self.runs = ui, runs
+        self.lock = threading.RLock()
+        self.display = {"point_size": 0.06, "colour": "uniform", "map_rgb": (60, 60, 60), "traj_width": 3.0,
+                        "show": {k: k not in ("ok", "degen") for k in KINDS}, "scan": True}
+        self.thread: threading.Thread | None = None
+        self.stop_flag = threading.Event()
+        self.reset(None, 0)
+
+    # ---- state ---------------------------------------------------------------------------------------------------
+    def reset(self, run, speed):
+        self.run, self.speed = run, speed
+        self.n, self.t0, self.t1, self.framework = 1, 0.0, 1.0, "ours"
+        self.last, self.stats, self.ended = None, {}, False
+        self.sm: dict[int, np.ndarray] = {}
+        self.poses: list[tuple[float, float, float]] = []
+        self.traj: list[tuple[float, float]] = []
+        self.loops: list[dict] = []
+        self.sel = -1
+        self.dirty_sm: set[int] = set()
+        self.dirty_poses = self.dirty_traj = self.dirty_loops = True
+        self.scan = None
+        self.handles: dict[str, object] = {}
+        self.frames: dict[int, object] = {}
+        self.size = None
+        self.size_at = 0.0
+
+    def open(self, run: str, speed: float = 0.0):
+        self.close()
+        with self.lock:
+            self._clear_scene()
+            self.reset(run, speed)
+        self.stop_flag = threading.Event()
+        self.thread = threading.Thread(target=self._read, args=(run, speed, self.stop_flag), daemon=True)
+        self.thread.start()
+
+    def close(self):
+        self.stop_flag.set()
+        if self.thread:
+            self.thread.join(2)
+        self.thread = None
+
+    # ---- reading the events --------------------------------------------------------------------------------------
+    def _read(self, run, speed, stop):
+        f = self.runs.runs_dir / run / "events.jsonl"
+        for _ in range(100):
+            if f.exists() or stop.is_set():
+                break
+            time.sleep(0.1)
+        pos, buf, t_first, w0, last_draw = 0, b"", None, time.time(), 0.0
+        while not stop.is_set():
+            chunk = b""
+            if f.exists():
+                with open(f, "rb") as fh:
+                    fh.seek(pos)
+                    chunk = fh.read(1 << 20)
+                pos += len(chunk)
+            if chunk:
+                buf += chunk
+                lines = buf.split(b"\n")
+                buf = lines[-1]
+                for ln in lines[:-1]:
+                    if stop.is_set():
+                        return
+                    try:
+                        e = json.loads(ln)
+                    except ValueError:
+                        continue
+                    if speed > 0 and e.get("e") == "prog":  # a replay: paced by the log's time
+                        if t_first is None:
+                            t_first = e["t"]
+                        wait = w0 + (e["t"] - t_first) / speed - time.time()
+                        if wait > 0:
+                            self._draw()
+                            stop.wait(min(wait, 2.0))
+                            if wait > 2.0:
+                                w0 -= wait - 2.0
+                    with self.lock:
+                        self._event(e)
+                    if time.time() - last_draw > 0.2:
+                        self._draw()
+                        last_draw = time.time()
+                continue
+            self._draw()
+            if speed > 0 or self.ended or self.runs.status(run) != "running":
+                with self.lock:
+                    self.ended = True
+                self._draw()
+                return
+            stop.wait(0.2)
+
+    def _event(self, e):
+        k = e.get("e")
+        if k == "start":
+            self.n, self.t0, self.t1 = e.get("n", 1), e.get("t0", 0.0), e.get("t1", 1.0)
+            self.framework = e.get("framework", "ours")
+            if self.framework == "cartographer":
+                self.display["show"]["ok"] = True
+        elif k == "prog":
+            self.last = e
+            if e.get("scan"):
+                p = np.asarray(e["scan"], np.float32).reshape(-1, 2) / 100.0
+                self.scan = np.c_[p, np.zeros(len(p), np.float32)]
+        elif k == "stats":
+            self.stats = e
+        elif k == "sm":
+            p = np.asarray(e["pts"], np.float32).reshape(-1, e.get("dim", 2)) / 100.0
+            if p.shape[1] == 2:
+                p = np.c_[p, np.zeros(len(p), np.float32)]
+            self.sm[e["id"]] = p
+            self.dirty_sm.add(e["id"])
+        elif k == "poses":
+            pd, td = e.get("pd", 3), e.get("td", 2)
+            s = e["sm"]
+            self.poses = [tuple(s[i:i + 3]) for i in range(0, len(s), pd)]
+            k0 = e.get("from", 0) // 4
+            del self.traj[k0:]
+            t = e["traj"]
+            self.traj += [(t[i], t[i + 1]) for i in range(0, len(t), td)]
+            self.dirty_poses = self.dirty_traj = True
+        elif k == "loop":
+            e["n"] = len(self.loops)
+            e["src"] = e.get("src", "fixed")
+            self.loops.append(e)
+            self.dirty_loops = True
+        elif k == "end":
+            self.ended = True
+
+    # ---- the scene -----------------------------------------------------------------------------------------------
+    def _clear_scene(self):
+        for name in ("/map", "/traj", "/loops", "/scan", "/robot", "/sel"):
+            try:
+                self.ui.scene.add_frame(name, show_axes=False).remove()
+            except Exception:  # noqa: BLE001
+                pass
+        for h in list(getattr(self, "handles", {}).values()) + list(getattr(self, "frames", {}).values()):
+            try:
+                h.remove()
+            except Exception:  # noqa: BLE001
+                pass
+
+    def _colour(self, i: int, p: np.ndarray):
+        mode = self.display["colour"]
+        if mode == "submap":
+            return golden(i)
+        if mode == "height" and len(p):
+            z = p[:, 2]
+            t = (z - z.min()) / max(float(z.max() - z.min()), 1e-3)
+            return (np.c_[np.clip(1.5 - np.abs(4 * t - 3), 0, 1), np.clip(1.5 - np.abs(4 * t - 2), 0, 1),
+                          np.clip(1.5 - np.abs(4 * t - 1), 0, 1)] * 255).astype(np.uint8)
+        return tuple(self.display["map_rgb"])
+
+    def _cloud(self, i: int):
+        p = self.sm[i]
+        if i not in self.frames:
+            P = self.poses[i] if i < len(self.poses) else (0.0, 0.0, 0.0)
+            self.frames[i] = self.ui.scene.add_frame(f"/map/sm{i}", wxyz=quat_z(P[2]), position=(P[0], P[1], 0.0),
+                                                     show_axes=False)
+        sel = self.loops[self.sel] if 0 <= self.sel < len(self.loops) else None
+        col = (192, 38, 211) if sel and sel.get("sm") == i else self._colour(i, p)
+        self.handles[f"sm{i}"] = self.ui.scene.add_point_cloud(f"/map/sm{i}/pts", points=p, colors=col,
+                                                               point_size=self.display["point_size"], point_shape="circle")
+
+    def _draw(self):
+        with self.lock:
+            sc = self.ui.scene
+            for i in sorted(self.dirty_sm):
+                self._cloud(i)
+            self.dirty_sm.clear()
+            if self.dirty_poses:
+                for i, f in self.frames.items():
+                    if i < len(self.poses):
+                        P = self.poses[i]
+                        f.position, f.wxyz = (P[0], P[1], 0.0), quat_z(P[2])
+                self.dirty_poses = False
+            if self.dirty_traj and len(self.traj) > 1:
+                t = np.asarray(self.traj, np.float32)
+                seg = np.stack([np.c_[t[:-1], np.zeros(len(t) - 1)], np.c_[t[1:], np.zeros(len(t) - 1)]], 1)
+                self.handles["traj"] = sc.add_line_segments("/traj", points=seg, colors=(244, 114, 48),
+                                                            thickness=self.display["traj_width"], thickness_units="screen")
+                self.dirty_traj = False
+            if self.dirty_loops:
+                self._draw_loops()
+                self.dirty_loops = False
+            live = not self.ended and self.scan is not None and self.display["scan"]
+            if live:
+                self.handles["scan"] = sc.add_point_cloud("/scan", points=self.scan, colors=(220, 38, 38), point_size=0.08,
+                                                          point_shape="circle")
+            elif "scan" in self.handles:
+                self.handles.pop("scan").remove()
+            if self.last and not self.ended:
+                e = self.last
+                self.handles["robot"] = sc.add_frame("/robot", wxyz=quat_z(e["th"]), position=(e["x"], e["y"], 0.0),
+                                                     axes_length=1.2, axes_radius=0.06)
+            elif "robot" in self.handles:
+                self.handles.pop("robot").remove()
+
+    def _draw_loops(self):
+        sc = self.ui.scene
+        for k, (rgb, _) in KINDS.items():
+            L = [e for e in self.loops if e["k"] == k]
+            name = f"loops_{k}"
+            for suffix in ("", "_p", "_q"):
+                if name + suffix in self.handles:
+                    self.handles.pop(name + suffix).remove()
+            if not L or not self.display["show"].get(k, True):
+                continue
+            p = np.array([[e["p"][0], e["p"][1], 0.05] for e in L], np.float32)
+            q = np.array([[e["q"][0], e["q"][1], 0.05] for e in L], np.float32)
+            self.handles[name] = sc.add_line_segments(f"/loops/{k}", points=np.stack([p, q], 1), colors=rgb, thickness=2.0, thickness_units="screen")
+            self.handles[name + "_p"] = sc.add_point_cloud(f"/loops/{k}_p", points=p, colors=rgb, point_size=0.35,
+                                                           point_shape="sparkle")
+            self.handles[name + "_q"] = sc.add_point_cloud(f"/loops/{k}_q", points=q, colors=rgb, point_size=0.25,
+                                                           point_shape="circle")
+        for s in ("sel", "sel_p", "sel_q"):
+            if s in self.handles:
+                self.handles.pop(s).remove()
+        if 0 <= self.sel < len(self.loops):
+            e = self.loops[self.sel]
+            rgb = KINDS.get(e["k"], ((0, 0, 0), ""))[0]
+            p = np.array([[e["p"][0], e["p"][1], 0.1]], np.float32)
+            q = np.array([[e["q"][0], e["q"][1], 0.1]], np.float32)
+            self.handles["sel"] = sc.add_line_segments("/sel/line", points=np.stack([p, q], 1), colors=rgb, thickness=6.0, thickness_units="screen")
+            self.handles["sel_p"] = sc.add_point_cloud("/sel/p", points=p, colors=rgb, point_size=1.0, point_shape="sparkle")
+            self.handles["sel_q"] = sc.add_point_cloud("/sel/q", points=q, colors=rgb, point_size=0.7, point_shape="circle")
+
+    # ---- for the panel -------------------------------------------------------------------------------------------
+    def world_points(self, stride=7) -> np.ndarray:
+        out = []
+        for i, p in self.sm.items():
+            if i >= len(self.poses):
+                continue
+            x, y, th = self.poses[i]
+            c, s = math.cos(th), math.sin(th)
+            q = p[::stride, :2]
+            out.append(np.c_[x + c * q[:, 0] - s * q[:, 1], y + s * q[:, 0] + c * q[:, 1]])
+        return np.vstack(out) if out else np.zeros((0, 2))
+
+    def map_size(self):
+        if time.time() - self.size_at < 2.0:
+            return self.size
+        self.size_at = time.time()
+        P = self.world_points()
+        if len(P) < 20:
+            return None
+        lo, hi = np.percentile(P, 0.1, 0), np.percentile(P, 99.9, 0)
+        best = None
+        for a in range(90):
+            c, s = math.cos(math.radians(a)), math.sin(math.radians(a))
+            U, V = P[:, 0] * c + P[:, 1] * s, -P[:, 0] * s + P[:, 1] * c
+            w = np.percentile(U, 99.9) - np.percentile(U, 0.1)
+            h = np.percentile(V, 99.9) - np.percentile(V, 0.1)
+            if best is None or w * h < best[0] * best[1]:
+                best = (w, h, a)
+        cells = {(math.floor(x) + dx, math.floor(y) + dy) for x, y in self.traj for dx in range(-2, 3) for dy in range(-2, 3)
+                 if dx * dx + dy * dy <= 4}
+        path = float(np.sum(np.hypot(*np.diff(np.asarray(self.traj), axis=0).T))) if len(self.traj) > 1 else 0.0
+        self.size = {"w": float(hi[0] - lo[0]), "h": float(hi[1] - lo[1]), "ow": float(best[0]), "oh": float(best[1]),
+                     "oa": best[2], "explored": len(cells), "path": path}
+        return self.size
+
+    def state(self):
+        with self.lock:
+            e = self.last
+            return {"run": self.run, "framework": self.framework, "replay": self.speed, "ended": self.ended,
+                    "n": self.n, "t0": self.t0, "t1": self.t1,
+                    "prog": {k: e[k] for k in ("i", "t", "el", "x", "y", "th")} if e else None,
+                    "stats": {k: v for k, v in self.stats.items() if k != "e"}, "submaps": len(self.sm),
+                    "loops": len(self.loops), "sel": self.sel, "size": self.map_size(), "display": self.display}
+
+    def loop_rows(self, limit=300):
+        with self.lock:
+            rows = []
+            for e in self.loops[-limit:][::-1]:
+                d = math.hypot(e["q"][0] - e["p"][0], e["q"][1] - e["p"][1])
+                dth = (math.degrees(e["q"][2] - e["p"][2]) + 180) % 360 - 180 if len(e["p"]) == 3 else None
+                rows.append({"n": e["n"], "k": e["k"], "src": e["src"], "i": e.get("i"),
+                             "t": (e["t"] - self.t0) if "t" in e else None, "cm": d * 100, "dth": dth, "sm": e.get("sm")})
+            return rows
+
+    def bounds(self):
+        with self.lock:
+            pts = [p for p in self.traj] + [(P[0], P[1]) for P in self.poses]
+        if len(pts) < 2:
+            return None
+        a = np.asarray(pts)
+        return a.min(0) - 8, a.max(0) + 8
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--port", type=int, default=8097)
+    ap.add_argument("--slam-viewer", default="/mnt/disk-1/dev/ir-sim/usage/27_slam_comparison/slam_viewer",
+                    help="the folder with the run manager (server.py)")
+    ap.add_argument("--runs", default="/mnt/disk-1/datasets/slam_runs")
+    ap.add_argument("--bin", default="cpp_frontend/build/ct_frontend")
+    ap.add_argument("--input", action="append", default=[])
+    ap.add_argument("--max-runs", type=int, default=2)
+    ap.add_argument("--mem", default="8G")
+    a = ap.parse_args()
+    mod = load_run_manager(Path(a.slam_viewer))
+    runs = mod.Viewer(a)
+
+    ui = WebUI(title="SLAM viewer (viser)", panel=HERE / "panel.html", static=HERE, port=a.port)
+    feed = Feed(ui, runs)
+
+    @ui.get("/api/datasets")
+    def datasets(_q):
+        return [{k: d[k] for k in ("name", "relations", "gt")} for d in mod.datasets(runs.extra)]
+
+    @ui.get("/api/runs")
+    def list_runs(_q):
+        return runs.runs()
+
+    @ui.get("/api/state")
+    def state(_q):
+        return feed.state()
+
+    @ui.get("/api/loops")
+    def loops(_q):
+        return feed.loop_rows()
+
+    @ui.post("/api/open")
+    def open_run(b):
+        rid = str(b.get("run", ""))
+        if not mod.NAME_RE.match(rid) or not (runs.runs_dir / rid / "meta.json").exists():
+            raise ApiError("no such run")
+        feed.open(rid, float(b.get("speed") or 0))
+        return {}
+
+    @ui.post("/api/start")
+    def start(b):
+        r = runs.start(b)
+        feed.open(r["id"])
+        return r
+
+    @ui.post("/api/stop")
+    def stop(_b):
+        """A replay: stop it (the map stays). A live run started here: stop the run."""
+        if feed.speed > 0 and not feed.ended:
+            feed.close()
+            with feed.lock:
+                feed.ended = True
+            return {"stopped": "replay"}
+        if feed.run and runs.status(feed.run) == "running":
+            runs.stop(feed.run)
+            return {"stopped": "run"}
+        raise ApiError("nothing to stop")
+
+    @ui.get("/api/score")
+    def score(_q):
+        if not feed.run:
+            raise ApiError("no run")
+        return runs.score(feed.run)
+
+    @ui.post("/api/select")
+    def select(b):
+        n = int(b.get("n", -1))
+        with feed.lock:
+            old = feed.loops[feed.sel] if 0 <= feed.sel < len(feed.loops) else None
+            feed.sel = n if 0 <= n < len(feed.loops) else -1
+            new = feed.loops[feed.sel] if feed.sel >= 0 else None
+            for e in (old, new):
+                if e and e.get("sm") in feed.sm:
+                    feed.dirty_sm.add(e["sm"])
+            feed.dirty_loops = True
+        feed._draw()
+        if new and b.get("focus", True):
+            span = max(30.0, 5 * math.hypot(new["q"][0] - new["p"][0], new["q"][1] - new["p"][1]))
+            cx, cy = (new["p"][0] + new["q"][0]) / 2, (new["p"][1] + new["q"][1]) / 2
+            ui.set_camera((cx, cy - 0.01, span), (cx, cy, 0.0), up=(0, 1, 0))
+        return {}
+
+    @ui.post("/api/view")
+    def view(b):
+        v = str(b.get("view", "top"))
+        bb = feed.bounds()
+        if bb is None:
+            raise ApiError("nothing to frame yet")
+        (x0, y0), (x1, y1) = bb
+        cx, cy, d = (x0 + x1) / 2, (y0 + y1) / 2, max(x1 - x0, y1 - y0)
+        if v == "top":
+            ui.set_camera((cx, cy - 0.01, 1.1 * d), (cx, cy, 0.0), up=(0, 1, 0))
+        elif v == "front":
+            ui.set_camera((cx, cy - 1.1 * d, 2.0), (cx, cy, 0.0))
+        elif v == "side":
+            ui.set_camera((cx + 1.1 * d, cy, 2.0), (cx, cy, 0.0))
+        elif v == "iso":
+            ui.set_camera((cx - 0.6 * d, cy - 0.6 * d, 0.6 * d), (cx, cy, 0.0))
+        elif v == "robot" and feed.last:
+            e = feed.last
+            ui.set_camera((e["x"] - 8 * math.cos(e["th"]), e["y"] - 8 * math.sin(e["th"]), 6.0), (e["x"], e["y"], 0.0))
+        else:
+            raise ApiError("view: top, front, side, iso or robot")
+        return {}
+
+    @ui.post("/api/display")
+    def display(b):
+        with feed.lock:
+            d = feed.display
+            if "point_size" in b:
+                d["point_size"] = max(0.005, min(1.0, float(b["point_size"])))
+            if b.get("colour") in ("uniform", "submap", "height"):
+                d["colour"] = b["colour"]
+            if "traj_width" in b:
+                d["traj_width"] = max(0.5, min(12.0, float(b["traj_width"])))
+                feed.dirty_traj = True
+            if "show" in b and isinstance(b["show"], dict):
+                d["show"].update({k: bool(v) for k, v in b["show"].items() if k in KINDS})
+                feed.dirty_loops = True
+            if "scan" in b:
+                d["scan"] = bool(b["scan"])
+            feed.dirty_sm.update(feed.sm.keys())
+        feed._draw()
+        return {}
+
+    def pump():  # the panel's state, twice a second; the loop list when it changes
+        n_sent = -1
+        while True:
+            time.sleep(0.5)
+            if not ui.clients:
+                continue
+            ui.publish("state", feed.state())
+            if len(feed.loops) != n_sent or feed.sel != getattr(pump, "sel", None):
+                n_sent, pump.sel = len(feed.loops), feed.sel
+                ui.publish("loops", feed.loop_rows())
+
+    threading.Thread(target=pump, daemon=True).start()
+    rs = runs.runs()
+    if rs:
+        feed.open(rs[0]["id"])
+    ui.run()
+
+
+if __name__ == "__main__":
+    main()
