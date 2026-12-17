@@ -104,3 +104,29 @@ def test_direct_mode_two_ports(tmp_path):
         assert c.getresponse().status == 200
     finally:
         ui.stop()
+
+
+def test_components(tmp_path):
+    from viser_webui import PerfMonitor, Views
+
+    (tmp_path / "panel.html").write_text("<p>p</p>")
+    ui = WebUI(title="components", panel=tmp_path / "panel.html", port=0)
+    views = Views(ui, bounds=lambda: ((0, 0, 0), (10, 20, 2)))
+    views.add("robot", lambda: ((1, 1, 1), (0, 0, 0)))
+    perf = PerfMonitor(ui)
+    ui.start()
+    try:
+        s, b = req(ui, "GET", "/api/vw/views")
+        assert json.loads(b) == ["top", "front", "side", "iso", "robot"]
+        tok = {"X-Webui-Token": ui.token}
+        assert req(ui, "POST", "/api/vw/view", {"view": "top"}, tok)[0] == 200
+        assert req(ui, "POST", "/api/vw/view", {"view": "nope"}, tok)[0] == 400
+        for k in range(10):  # 30 Hz sensor at 1x: 33 ms budget; 8 of 10 frames used
+            perf.add(t=k * 0.25, cycle_ms=20, cycle_max_ms=40, budget_ms=33.3, n=8, target=1.0, arrived=10, used=8,
+                     latency_s=0.03, wall=100 + k * 0.25)
+        sm = perf.summary()
+        assert abs(sm["speed"] - 1.0) < 1e-9 and sm["used_pct"] == 80.0 and sm["over_budget_pct"] == 100.0
+        s, b = req(ui, "GET", "/api/vw/perf")
+        assert s == 200 and len(json.loads(b)["series"]["t"]) == 10
+    finally:
+        ui.stop()

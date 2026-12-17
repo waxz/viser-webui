@@ -24,7 +24,7 @@ from pathlib import Path
 
 import numpy as np
 
-from viser_webui import ApiError, WebUI
+from viser_webui import ApiError, PerfMonitor, Views, WebUI
 
 HERE = Path(__file__).resolve().parent
 KINDS = {"ok": ((22, 163, 74), "accepted"), "degen": ((8, 145, 178), "corridor match"), "held": ((217, 119, 6), "held (big)"),
@@ -54,8 +54,8 @@ def quat_z(th: float) -> tuple[float, float, float, float]:
 class Feed:
     """One run's events -> the viser scene and the panel's state. Replays (paced) or follows a live run."""
 
-    def __init__(self, ui: WebUI, runs):
-        self.ui, self.runs = ui, runs
+    def __init__(self, ui: WebUI, runs, perf: PerfMonitor):
+        self.ui, self.runs, self.perfmon = ui, runs, perf
         self.lock = threading.RLock()
         self.display = {"point_size": 0.06, "colour": "uniform", "map_rgb": (60, 60, 60), "traj_width": 3.0,
                         "show": {k: k not in ("ok", "degen") for k in KINDS}, "scan": True}
@@ -72,7 +72,6 @@ class Feed:
         self.poses: list[tuple[float, float, float]] = []
         self.traj: list[tuple[float, float]] = []
         self.loops: list[dict] = []
-        self.perf: list[dict] = []  # --realtime / timing: cycle time, budget, lag, speed (a few a second)
         self.sel = -1
         self.dirty_sm: set[int] = set()
         self.dirty_poses = self.dirty_traj = self.dirty_loops = True
@@ -87,6 +86,7 @@ class Feed:
         with self.lock:
             self._clear_scene()
             self.reset(run, speed)
+            self.perfmon.reset()
         self.stop_flag = threading.Event()
         self.thread = threading.Thread(target=self._read, args=(run, speed, self.stop_flag), daemon=True)
         self.thread.start()
@@ -150,6 +150,7 @@ class Feed:
         k = e.get("e")
         if k == "start":
             self.n, self.t0, self.t1 = e.get("n", 1), e.get("t0", 0.0), e.get("t1", 1.0)
+            self.perfmon.reset(self.t0)
             self.framework = e.get("framework", "ours")
             if self.framework == "cartographer":
                 self.display["show"]["ok"] = True
@@ -180,8 +181,12 @@ class Feed:
             e["src"] = e.get("src", "fixed")
             self.loops.append(e)
             self.dirty_loops = True
-        elif k == "perf":
-            self.perf.append(e)
+        elif k == "perf":  # the producer's timing windows -> the library's monitor
+            self.perfmon.add(t=e["t"], cycle_ms=e["cyc_ms"], cycle_max_ms=e["cyc_max_ms"], budget_ms=e.get("budget_ms"),
+                             n=e.get("n", 1), speed=e.get("speed"), target=e.get("target", 0.0),
+                             latency_s=e.get("lat_s") if e.get("target") else None,
+                             latency_max_s=e.get("lat_max_s") if e.get("target") else None,
+                             arrived=e.get("arrived"), used=e.get("used"), wall=e.get("el"))
         elif k == "end":
             self.ended = True
 
@@ -325,30 +330,8 @@ class Feed:
                     "n": self.n, "t0": self.t0, "t1": self.t1,
                     "prog": {k: e[k] for k in ("i", "t", "el", "x", "y", "th")} if e else None,
                     "stats": {k: v for k, v in self.stats.items() if k != "e"}, "submaps": len(self.sm),
-                    "loops": len(self.loops), "sel": self.sel, "size": self.map_size(), "display": self.display,
-                    "perf": self.perf_summary()}
+                    "loops": len(self.loops), "sel": self.sel, "size": self.map_size(), "display": self.display}
 
-    def perf_summary(self):
-        """The last few seconds: cycle time (mean of the windows, worst), budget, lag, speed and its target."""
-        P = self.perf[-12:]
-        if not P:
-            return None
-        n = sum(p["n"] for p in P)
-        return {"cyc_ms": sum(p["cyc_ms"] * p["n"] for p in P) / n, "cyc_max_ms": max(p["cyc_max_ms"] for p in P),
-                "budget_ms": sum(p["budget_ms"] * p["n"] for p in P) / n, "lag_s": P[-1]["lag_s"],
-                "speed": (P[-1]["t"] - P[0]["t"]) / max(P[-1]["el"] - P[0]["el"], 1e-6) if len(P) > 1 else P[-1]["speed"],
-                "target": P[-1]["target"],
-                "over": sum(1 for p in self.perf if p["cyc_max_ms"] > p["budget_ms"]), "windows": len(self.perf)}
-
-    def perf_series(self, limit=900):
-        with self.lock:
-            P = self.perf[-limit:]
-            k = 8  # the speed over ~2 s (8 windows): single windows jump with the log's uneven scan spacing
-            speed = [(P[j]["t"] - P[max(0, j - k)]["t"]) / max(P[j]["el"] - P[max(0, j - k)]["el"], 1e-6) if j else P[0]["speed"]
-                     for j in range(len(P))]
-            return {"t": [p["t"] - self.t0 for p in P], "cyc": [p["cyc_ms"] for p in P], "cmax": [p["cyc_max_ms"] for p in P],
-                    "budget": [p["budget_ms"] for p in P], "lag": [p["lag_s"] for p in P], "speed": speed,
-                    "target": P[-1]["target"] if P else 0}
 
     def loop_rows(self, limit=300):
         with self.lock:
@@ -366,7 +349,8 @@ class Feed:
         if len(pts) < 2:
             return None
         a = np.asarray(pts)
-        return a.min(0) - 8, a.max(0) + 8
+        lo, hi = a.min(0) - 8, a.max(0) + 8
+        return (float(lo[0]), float(lo[1]), 0.0), (float(hi[0]), float(hi[1]), 2.0)
 
 
 def main():
@@ -384,7 +368,17 @@ def main():
     runs = mod.Viewer(a)
 
     ui = WebUI(title="SLAM viewer (viser)", panel=HERE / "panel.html", static=HERE, port=a.port)
-    feed = Feed(ui, runs)
+    perf = PerfMonitor(ui)
+    feed = Feed(ui, runs, perf)
+    views = Views(ui, bounds=feed.bounds)
+
+    def robot_view():
+        e = feed.last
+        if not e:
+            return None
+        return ((e["x"] - 8 * math.cos(e["th"]), e["y"] - 8 * math.sin(e["th"]), 6.0), (e["x"], e["y"], 0.0))
+
+    views.add("robot", robot_view)
 
     @ui.get("/api/datasets")
     def datasets(_q):
@@ -398,9 +392,6 @@ def main():
     def state(_q):
         return feed.state()
 
-    @ui.get("/api/perf")
-    def perf(_q):
-        return feed.perf_series()
 
     @ui.get("/api/loops")
     def loops(_q):
@@ -457,28 +448,6 @@ def main():
             ui.set_camera((cx, cy - 0.01, span), (cx, cy, 0.0), up=(0, 1, 0))
         return {}
 
-    @ui.post("/api/view")
-    def view(b):
-        v = str(b.get("view", "top"))
-        bb = feed.bounds()
-        if bb is None:
-            raise ApiError("nothing to frame yet")
-        (x0, y0), (x1, y1) = bb
-        cx, cy, d = (x0 + x1) / 2, (y0 + y1) / 2, max(x1 - x0, y1 - y0)
-        if v == "top":
-            ui.set_camera((cx, cy - 0.01, 1.1 * d), (cx, cy, 0.0), up=(0, 1, 0))
-        elif v == "front":
-            ui.set_camera((cx, cy - 1.1 * d, 2.0), (cx, cy, 0.0))
-        elif v == "side":
-            ui.set_camera((cx + 1.1 * d, cy, 2.0), (cx, cy, 0.0))
-        elif v == "iso":
-            ui.set_camera((cx - 0.6 * d, cy - 0.6 * d, 0.6 * d), (cx, cy, 0.0))
-        elif v == "robot" and feed.last:
-            e = feed.last
-            ui.set_camera((e["x"] - 8 * math.cos(e["th"]), e["y"] - 8 * math.sin(e["th"]), 6.0), (e["x"], e["y"], 0.0))
-        else:
-            raise ApiError("view: top, front, side, iso or robot")
-        return {}
 
     @ui.post("/api/display")
     def display(b):
@@ -507,8 +476,6 @@ def main():
             if not ui.clients:
                 continue
             ui.publish("state", feed.state())
-            if feed.perf:
-                ui.publish("perf", feed.perf_series())
             if len(feed.loops) != n_sent or feed.sel != getattr(pump, "sel", None):
                 n_sent, pump.sel = len(feed.loops), feed.sel
                 ui.publish("loops", feed.loop_rows())

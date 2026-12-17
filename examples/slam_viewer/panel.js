@@ -4,7 +4,7 @@
 const $ = (s) => document.querySelector(s);
 const KINDS = { ok: ["#16a34a", "accepted"], degen: ["#0891b2", "corridor match"], held: ["#d97706", "held (big)"],
   big: ["#dc2626", "confirmed big"], nb: ["#9ca3af", "rejected: neighbourhood"], degen_big: ["#9333ea", "corridor: too big"] };
-let S = null, runs = [], perf = null;
+let S = null, runs = [];
 const fmt = (v, k = 0) => (v === null || v === undefined ? "–" : Number(v).toFixed(k));
 const err = (e) => alert(e.message || e);
 
@@ -23,11 +23,11 @@ function controls() {
   $("#replaybtn").disabled = !cur;
   const st = $("#status");
   st.className = "vw-pill " + (replaying ? "info" : live ? "ok" : cur && cur.status === "failed" ? "bad" : "");
-  st.textContent = replaying ? `replay ${S.replay}×` : live ? (S.perf && S.perf.target ? `live ${S.perf.target}×` : "live") : cur ? cur.status : "–";
-  $("#modehint").textContent = cur && cur.realtime ? `real time ${cur.realtime}×` : "";
+  st.textContent = replaying ? `replay ${S.replay}×` : live ? `live ${cur.realtime ? cur.realtime + "×" : "max"}` : cur ? cur.status : "–";
 }
 $("#runsel").onchange = (e) => vw.api("/api/open", { run: e.target.value }).catch(err);
-$("#replaybtn").onclick = () => S && S.run && vw.api("/api/open", { run: S.run, speed: Number($("#speed").value) }).catch(err);
+// one speed for both: a new run's real-time speed (0: as fast as it goes) and a replay's pace (max: 1000x)
+$("#replaybtn").onclick = () => S && S.run && vw.api("/api/open", { run: S.run, speed: Number($("#speed").value) || 1000 }).catch(err);
 $("#stopbtn").onclick = () => vw.api("/api/stop", {}).then(refreshRuns, err);
 $("#startbtn").onclick = async () => {
   const fw = vw.seg($("#fw"));
@@ -35,9 +35,8 @@ $("#startbtn").onclick = async () => {
   try {
     await vw.api("/api/start", { dataset: $("#ds").value, framework: fw, flags: fw === "ours" ? flags : [], params: {},
                                  label: $("#label").value || "run", segments: $("#segments").value.trim(),
-                                 realtime: $("#rt").checked ? Number($("#rtspeed").value) : 0 });
+                                 realtime: Number($("#speed").value) });
     await refreshRuns();
-    if ($("#rt").checked) vw.tab("perf");
   } catch (e) { err(e); }
 };
 $("#fw").addEventListener("change", () => { for (const i of $("#flags").querySelectorAll("input")) i.disabled = vw.seg($("#fw")) !== "ours"; });
@@ -63,33 +62,8 @@ vw.on("state", (s) => {
   $("#mapsize").innerHTML = !z ? "–" : `<b>${z.w.toFixed(1)} × ${z.h.toFixed(1)} m</b> (axis-aligned) · ${f(z.w * z.h)} m²<br>` +
     `smallest rectangle ${z.ow.toFixed(1)} × ${z.oh.toFixed(1)} m (rotated ${z.oa}°)<br>explored ≈ <b>${f(z.explored)} m²</b> · path ${f(z.path)} m`;
   for (const i of $("#legend").querySelectorAll("input")) i.checked = !!s.display.show[i.dataset.k];
-  const p = s.perf;
-  if (p) {
-    const over = p.cyc_max_ms > p.budget_ms, cls = (bad, warn) => (bad ? "bad" : warn ? "warn" : "ok");
-    const sp = p.target ? p.speed / p.target : null;
-    $("#perfnow").innerHTML =
-      `<span class="vw-pill ${cls(p.cyc_ms > p.budget_ms, over)}" title="mean / worst cycle time per scan">cycle ${p.cyc_ms.toFixed(1)} / ${p.cyc_max_ms.toFixed(0)} ms</span>` +
-      `<span class="vw-pill" title="the time to the next scan at this speed">budget ${p.budget_ms.toFixed(0)} ms</span>` +
-      `<span class="vw-pill ${p.target ? cls(sp < 0.8, sp < 0.98) : "info"}" title="log seconds per wall second">speed ${p.speed.toFixed(1)}×${p.target ? ` of ${p.target}×` : " (free running)"}</span>` +
-      (p.target ? `<span class="vw-pill ${cls(p.lag_s > 2, p.lag_s > 0.3)}" title="how far behind the sensor">lag ${p.lag_s.toFixed(2)} s</span>` : "") +
-      `<span class="vw-pill" title="windows whose worst scan took longer than the budget">over budget ${p.over} / ${p.windows}</span>`;
-  }
 });
 
-// ---- performance plots -------------------------------------------------------------------------------------------
-function drawPerf() {
-  if (!perf || !$("#tab-perf").classList.contains("on")) return;
-  const t = perf.t;
-  vw.plot($("#pl-cyc"), [{ name: "mean", color: "#257de0", xs: t, ys: perf.cyc }, { name: "worst", color: "#dc2626", xs: t, ys: perf.cmax, width: 1 },
-    { name: "budget", color: "#16a34a", xs: t, ys: perf.budget, dash: [4, 3] }], { ylog: $("#cyclog").checked, xlabel: "log s" });
-  vw.plot($("#pl-speed"), [{ name: "achieved", color: "#257de0", xs: t, ys: perf.speed }],
-    { ymin: 0, hline: perf.target ? [{ y: perf.target, color: "#16a34a", label: `target ${perf.target}×` }] : [], xlabel: "log s" });
-  vw.plot($("#pl-lag"), [{ name: "lag", color: "#d97706", xs: t, ys: perf.lag }], { ymin: 0, xlabel: "log s" });
-}
-vw.on("perf", (p) => { perf = p; drawPerf(); });
-vw.onTab((name) => { if (name === "perf") requestAnimationFrame(drawPerf); });
-$("#cyclog").onchange = drawPerf;
-addEventListener("resize", drawPerf);
 
 // ---- loops -------------------------------------------------------------------------------------------------------
 $("#legend").innerHTML = Object.entries(KINDS).map(([k, [c, lab]]) => `<label class="vw-switch"><input type="checkbox" data-k="${k}"><i class="vw-dot" style="background:${c}"></i>${lab}</label>`).join("");
@@ -102,7 +76,6 @@ vw.on("loops", (rows) => {
 });
 
 // ---- map ---------------------------------------------------------------------------------------------------------
-$("#views").addEventListener("change", () => vw.api("/api/view", { view: vw.seg($("#views")) }).catch(err));
 $("#colour").addEventListener("change", () => vw.api("/api/display", { colour: vw.seg($("#colour")) }).catch(err));
 $("#psize").onchange = (e) => vw.api("/api/display", { point_size: Number(e.target.value) }).catch(err);
 $("#twidth").onchange = (e) => vw.api("/api/display", { traj_width: Number(e.target.value) }).catch(err);
@@ -115,11 +88,15 @@ $("#scorebtn").onclick = async () => {
   } catch (e) { $("#score").textContent = e.message; }
 };
 
+// the library's widgets: viewpoints and cycle time / budget in the top bar, the performance panel in its tab
+vw.views($("#views"));
+vw.perfBadge($("#perfbadge"));
+vw.perfPanel($("#perfpanel"));
+
 (async function init() {
   const ds = await vw.api("/api/datasets");
   $("#ds").innerHTML = ds.map((d) => `<option>${d.name}</option>`).join("");
   S = await vw.api("/api/state");
-  try { perf = await vw.api("/api/perf"); } catch { /* none yet */ }
   await refreshRuns();
   setInterval(refreshRuns, 5000);
 })();

@@ -79,6 +79,25 @@ vw.plot(canvas, [{ name: "cycle", color: "#257de0", xs, ys }], { ylog: true, hli
 Also `.vw-pill` (`.ok .warn .bad .info`), `.vw-table` (sticky header, `tr.sel`), `.vw-bar` (progress), `.vw-grid2`,
 `.vw-scroll`, `.vw-hint`, `.vw-dot`.
 
+### Components (Python + widget)
+
+```python
+from viser_webui import Views, PerfMonitor
+views = Views(ui, bounds=lambda: (lo_xyz, hi_xyz))       # camera presets top / front / side / iso
+views.add("robot", lambda: (eye_xyz, target_xyz))        # plus your own
+perf = PerfMonitor(ui)                                    # a loop's timing against a real-time budget
+perf.add(t=data_time, cycle_ms=20, cycle_max_ms=80, budget_ms=33.3, n=6, target=1.0, arrived=8, used=6, latency_s=0.04)
+```
+
+```js
+vw.views(document.getElementById("views"));      // segmented camera buttons (e.g. in the top bar)
+vw.perfBadge(document.getElementById("badge"));  // "17.6 / 280 ms · budget 32 ms", coloured ok / warn / bad
+vw.perfPanel(document.getElementById("perf"));   // now + plots: cycle time vs budget, speed vs target, latency, frames used
+```
+
+The budget is the sensor's frame period divided by the speed (a 30 Hz sensor gives 33 ms), whether or not the loop
+uses every frame; frames arrived and used show how many it skips.
+
 ### One port or two
 
 `WebUI(viser_mode="proxy")` (the default) serves viser under `/viser/` on the page's own port. `viser_mode="direct"`
@@ -108,11 +127,13 @@ with markers at both ends, the live scan and the robot. The panel can:
   focuses the camera and highlights the matched submap);
 - set the display (colouring by submap or height, point size, which loop outcomes to show) and the views
   (top/front/side/iso/robot);
-- run SLAM in **real time**: scans are released at their log time (× a speed), as a live sensor would deliver them,
-  and the Performance tab plots the cycle time per scan against its budget (the time to the next scan), the speed
-  achieved against the target, and the lag behind the sensor (producer: `ct_frontend --realtime S`, "perf" events).
+- run SLAM in **real time**: scans are released at their log time (× a speed), as a live sensor would deliver them;
+  when SLAM is behind it works on the newest scan and drops the older ones (`ct_frontend --realtime S`, "perf" events).
+  The Performance tab (the library's PerfMonitor) plots the cycle time per scan against the budget (the sensor's
+  frame period / speed), the speed achieved against the target, the latency and the share of scans used.
 
-The panel has a top bar (the run shown, its status, start / replay / stop) and tabs: Run, Performance, Loops, Map.
+The panel has a top bar (the run shown, its status, start / replay / stop, one speed for both, the viewpoints, the
+cycle time / budget badge) and tabs: Run, Performance, Loops, Map.
 
 ```
 python examples/slam_viewer/app.py --port 8097 --slam-viewer <folder with the run manager's server.py>

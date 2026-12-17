@@ -8,6 +8,10 @@
 //                                         opts {xlabel, ylabel, ymin, ymax, ylog, hline: [{y, color, label}]}
 //   vw.seg(el, value?)                    a .vw-seg's value (the data-v of its .on button), or set it
 //   vw.viser                              the 3D view's iframe element
+// Widgets for the Python components (viser_webui.components):
+//   vw.views(el)                          camera presets as segmented buttons (Views: top, front, side, iso, extras)
+//   vw.perfBadge(el)                      a compact pill: cycle time / budget, coloured, details on hover (PerfMonitor)
+//   vw.perfPanel(el)                      cards: now (pills) and plots of cycle time vs budget, speed, latency, frames used
 (function () {
   const token = document.querySelector('meta[name="vw-token"]').content;
   const frame = document.getElementById("vw-viser");
@@ -46,7 +50,7 @@
       const on = el.querySelector("button.on");
       return on ? on.dataset.v : null;
     },
-    plot,
+    plot, views, perfBadge, perfPanel,
   };
   es = new EventSource("/api/events");
 
@@ -80,6 +84,71 @@
     };
     sp.addEventListener("pointermove", move); sp.addEventListener("pointerup", up);
   });
+
+  // ---- widgets for viser_webui.components ---------------------------------------------------------------------------
+  async function views(el) {
+    let names = ["top", "front", "side", "iso"];
+    try { names = await vw.api("/api/vw/views"); } catch { /* the defaults */ }
+    el.classList.add("vw-seg");
+    el.innerHTML = names.map((n) => `<button data-v="${n}" title="camera: ${n}">${n[0].toUpperCase() + n.slice(1)}</button>`).join("");
+    el.addEventListener("click", async (e) => {
+      const b = e.target.closest("button"); if (!b) return;
+      try { await vw.api("/api/vw/view", { view: b.dataset.v }); vw.seg(el, b.dataset.v); }
+      catch (x) { el.title = x.message; }
+    });
+  }
+  const fm = (v, k = 0) => (v === null || v === undefined ? "–" : Number(v).toFixed(k));
+  const level = (s) => {  // ok: every frame within budget; warn: some frames over; bad: the mean over budget
+    if (!s || !s.budget_ms) return "";
+    return s.cycle_ms > s.budget_ms ? "bad" : s.cycle_max_ms > s.budget_ms ? "warn" : "ok";
+  };
+  function perfBadge(el) {
+    el.classList.add("vw-pill");
+    el.textContent = "cycle –";
+    vw.on("vw-perf", (p) => {
+      const s = p.summary; if (!s) return;
+      el.className = "vw-pill " + level(s);
+      el.textContent = `${fm(s.cycle_ms, 1)} / ${fm(s.cycle_max_ms)} ms` + (s.budget_ms ? ` · budget ${fm(s.budget_ms)} ms` : "");
+      el.title = `cycle time per frame: mean ${fm(s.cycle_ms, 1)} ms, worst ${fm(s.cycle_max_ms)} ms (last seconds)\n` +
+        (s.budget_ms ? `budget ${fm(s.budget_ms, 1)} ms: the sensor's frame period / speed\n` : "") +
+        `speed ${fm(s.speed, 2)}×` + (s.target ? ` of ${s.target}×` : " (free running)") +
+        (s.used_pct !== null ? `\nframes used ${fm(s.used_pct)} %` : "") + (s.latency_s !== null ? `\nlatency ${fm(s.latency_s * 1e3)} ms (worst ${fm(s.latency_max_s * 1e3)})` : "");
+    });
+  }
+  function perfPanel(el) {
+    el.innerHTML = `<div class="vw-card"><h3>Now <span class="vw-right vw-hint">last seconds</span></h3><div class="vw-row" data-now>
+        <span class="vw-hint">no timing yet</span></div></div>
+      <div class="vw-card"><h3>Cycle time per frame <span class="vw-right vw-hint">ms</span></h3><canvas class="vw-plot" data-p="cyc"></canvas>
+        <label class="vw-switch"><input type="checkbox" data-log checked> log scale</label></div>
+      <div class="vw-card"><h3>Speed <span class="vw-right vw-hint">data s per wall s</span></h3><canvas class="vw-plot" data-p="speed"></canvas></div>
+      <div class="vw-card"><h3>Latency <span class="vw-right vw-hint">arrival to result, ms</span></h3><canvas class="vw-plot" data-p="lat"></canvas></div>
+      <div class="vw-card"><h3>Frames used <span class="vw-right vw-hint">%</span></h3><canvas class="vw-plot" data-p="used"></canvas></div>`;
+    let last = null;
+    const q = (s) => el.querySelector(s);
+    const draw = () => {
+      if (!last || !el.offsetParent) return;
+      const S = last.series, t = S.t, s = last.summary, pill = (cls, txt, tip) => `<span class="vw-pill ${cls}" title="${tip}">${txt}</span>`;
+      if (s) q("[data-now]").innerHTML =
+        pill(level(s), `cycle ${fm(s.cycle_ms, 1)} / ${fm(s.cycle_max_ms)} ms`, "mean / worst cycle time per frame") +
+        (s.budget_ms ? pill("", `budget ${fm(s.budget_ms)} ms`, "the sensor's frame period / speed") : "") +
+        pill(s.target ? (s.speed < 0.8 * s.target ? "bad" : s.speed < 0.97 * s.target ? "warn" : "ok") : "info",
+             `speed ${fm(s.speed, 1)}×` + (s.target ? ` of ${s.target}×` : " free"), "data seconds per wall second") +
+        (s.used_pct !== null ? pill(s.used_pct < 50 ? "warn" : "", `frames ${fm(s.used_pct)} %`, "frames used of those arrived") : "") +
+        (s.latency_s !== null ? pill(s.latency_max_s > 1 ? "warn" : "", `latency ${fm(s.latency_s * 1e3)} ms`, "arrival to result") : "") +
+        (s.over_budget_pct !== null ? pill("", `over budget ${fm(s.over_budget_pct)} %`, "windows whose worst frame exceeded the budget") : "");
+      plot(q('[data-p="cyc"]'), [{ name: "mean", color: "#257de0", xs: t, ys: S.cycle }, { name: "worst", color: "#dc2626", xs: t, ys: S.cycle_max, width: 1 },
+        { name: "budget", color: "#16a34a", xs: t, ys: S.budget, dash: [4, 3] }], { ylog: q("[data-log]").checked, xlabel: "data s" });
+      plot(q('[data-p="speed"]'), [{ name: "achieved", color: "#257de0", xs: t, ys: S.speed }],
+        { ymin: 0, hline: S.target ? [{ y: S.target, color: "#16a34a", label: `target ${S.target}×` }] : [], xlabel: "data s" });
+      plot(q('[data-p="lat"]'), [{ name: "latency", color: "#d97706", xs: t, ys: S.latency.map((v) => (v === null ? null : v * 1e3)) }], { ymin: 0, xlabel: "data s" });
+      plot(q('[data-p="used"]'), [{ name: "used", color: "#7c3aed", xs: t, ys: S.used_pct }], { ymin: 0, ymax: 100, xlabel: "data s" });
+    };
+    vw.on("vw-perf", (p) => { last = p; draw(); });
+    vw.onTab(() => requestAnimationFrame(draw));
+    q("[data-log]").onchange = draw;
+    addEventListener("resize", draw);
+    vw.api("/api/vw/perf").then((p) => { last = p; draw(); }).catch(() => {});
+  }
 
   // ---- a small line plot on a canvas (no library) -----------------------------------------------------------------
   function plot(cv, series, o = {}) {
