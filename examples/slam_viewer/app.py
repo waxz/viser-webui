@@ -8,7 +8,7 @@ live scan and the robot. The side panel (panel.html / panel.js) runs, replays an
 counters, map size and the loop events, and sets the display; Python drives the scene.
 
 Runs come from a SLAM producer that writes an event stream (events.jsonl: start, prog, sm, poses, loop, stats, end;
-the format of ir-sim's usage/27_slam_comparison/slam_viewer/README.md). Starting, stopping and scoring runs reuse that
+the format of slam-dev's slam_viewer (github.com/waxz/slam-dev)). Starting, stopping and scoring runs reuse that
 viewer's run manager (--slam-viewer: the folder with its server.py).
 """
 
@@ -428,7 +428,7 @@ class Feed:
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--port", type=int, default=8097)
-    ap.add_argument("--slam-viewer", default="/mnt/disk-1/dev/ir-sim/usage/27_slam_comparison/slam_viewer",
+    ap.add_argument("--slam-viewer", default="/mnt/disk-1/dev/slam-dev/slam_viewer",
                     help="the folder with the run manager (server.py)")
     ap.add_argument("--runs", default="/mnt/disk-1/datasets/slam_runs")
     ap.add_argument("--records", default="/mnt/disk-1/datasets/slam_records", help="exported runs, for replay")
