@@ -114,6 +114,11 @@ viser.
 - **Local only.** Bound to 127.0.0.1 by default. The server must be named by an IP address or `localhost` (this blocks
   DNS rebinding), page requests must come from this server's own origin, and every POST must carry the session token
   the page gets in a `<meta>` tag. A page on another site therefore cannot call your API.
+- **Custom domains.** `WebUI(allowed_hosts=[...])` (the example: `--allowed-hosts`) adds names the server may be
+  reached by, for a reverse proxy or tunnel: `viewer.example.com` exactly, `.example.com` or `*.example.com` for it and
+  its subdomains, `*` for any name (turns DNS-rebinding protection off). A page served under an allowed name is
+  accepted as its own origin even when the proxy rewrites `Host`. Anyone who can open the page through that name can
+  use the API (the token is in the page): put authentication in the proxy.
 - Standard library only, besides viser. The design follows the web panel of robot_studio.
 
 ## Example: a live SLAM viewer

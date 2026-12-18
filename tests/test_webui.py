@@ -130,3 +130,29 @@ def test_components(tmp_path):
         assert s == 200 and len(json.loads(b)["series"]["t"]) == 10
     finally:
         ui.stop()
+
+
+def test_allowed_hosts(tmp_path):
+    from viser_webui.server import _host_ok, _name_allowed
+    allowed = ("viewer.example.com", ".lab.example.org")
+    assert _host_ok("viewer.example.com", allowed) and _host_ok("VIEWER.example.com:443", allowed)
+    assert _host_ok("lab.example.org", allowed) and _host_ok("a.b.lab.example.org", allowed)
+    assert not _host_ok("evil.example", allowed) and not _host_ok("xlab.example.org", allowed)
+    assert not _host_ok("viewer.example.com.evil.example", allowed)
+    assert _name_allowed("anything", ("*",)) and _name_allowed("x.example.com", ("*.example.com",))
+    (tmp_path / "panel.html").write_text("<div>p</div>")
+    ui = WebUI(title="t", panel=tmp_path / "panel.html", port=0, allowed_hosts="viewer.example.com, .lab.example.org")
+
+    @ui.get("/api/echo")
+    def echo(q):
+        return {"q": q}
+
+    ui.start()
+    try:
+        assert req(ui, "GET", "/", headers={"Host": "viewer.example.com"})[0] == 200
+        assert req(ui, "GET", "/", headers={"Host": "evil.example"})[0] == 403
+        # a proxy that rewrites Host: the page's origin is the public name
+        assert req(ui, "GET", "/api/echo", headers={"Origin": "https://viewer.example.com"})[0] == 200
+        assert req(ui, "GET", "/api/echo", headers={"Origin": "https://evil.example"})[0] == 403
+    finally:
+        ui.stop()

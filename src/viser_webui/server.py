@@ -28,6 +28,10 @@ not part of viser. (The design follows robot_studio's studio/web.py.)
 Local only. Bound to 127.0.0.1 by default. Every request must name the server by an IP address or "localhost" (a
 DNS-rebinding page names it by its own domain); a request from a page must come from this server's own origin; a POST
 must carry the session token the page gets in a <meta> tag. A page on another site therefore cannot call the API.
+allowed_hosts adds domain names the server may be reached by (a reverse proxy or tunnel on a custom domain):
+"viewer.example.com" exactly, ".example.com" or "*.example.com" for it and its subdomains, "*" for any name (no
+DNS-rebinding protection). Whoever can open the page through such a name can use the API: put authentication in the
+proxy in front.
 Standard library only (besides viser).
 """
 
@@ -76,10 +80,13 @@ class WebUI:
     def __init__(self, title: str = "viser web UI", panel: str | Path | None = None, static: str | Path | None = None,
                  host: str = "127.0.0.1", port: int = 8096, viser_port: int = 0, panel_width: int = 380,
                  brand_color: tuple[int, int, int] = (37, 125, 224), up: str = "+z", verbose: bool = False,
-                 viser_mode: str = "proxy"):
+                 viser_mode: str = "proxy", allowed_hosts: list[str] | tuple[str, ...] | str | None = None):
         if viser_mode not in ("proxy", "direct"):
             raise ValueError('viser_mode: "proxy" (one port) or "direct" (viser on its own port)')
         self.title, self.host, self.port, self.panel_width, self.viser_mode = title, host, port, panel_width, viser_mode
+        if isinstance(allowed_hosts, str):
+            allowed_hosts = [h for h in allowed_hosts.split(",")]
+        self.allowed_hosts = tuple(h.strip().lower().rstrip(".") for h in (allowed_hosts or ()) if h.strip())
         self.panel = Path(panel) if panel else None
         self.static = Path(static) if static else (self.panel.parent if self.panel else None)
         vhost = "127.0.0.1" if viser_mode == "proxy" else host
@@ -211,12 +218,29 @@ def _guard_viser(server: viser.ViserServer, secret: str) -> bool:
     return True
 
 
-def _host_ok(host: str | None) -> bool:
-    """The Host header names this machine by an address or as localhost (not by some domain)."""
+def _host_name(host: str) -> str:
+    """The name part of a Host header or URL netloc: no port, no brackets, lower case."""
+    name = host[1:host.find("]")] if host.startswith("[") else host.rsplit(":", 1)[0]
+    return name.lower().rstrip(".")
+
+
+def _name_allowed(name: str, allowed: tuple[str, ...]) -> bool:
+    """name matches an allowed_hosts entry: exact, ".example.com" / "*.example.com" (it and its subdomains), "*"."""
+    for a in allowed:
+        if a == "*" or a == name:
+            return True
+        suffix = a[1:] if a.startswith("*.") else a if a.startswith(".") else None
+        if suffix and (name == suffix[1:] or name.endswith(suffix)):
+            return True
+    return False
+
+
+def _host_ok(host: str | None, allowed: tuple[str, ...] = ()) -> bool:
+    """The Host header names this machine by an address, as localhost, or by a name in allowed_hosts."""
     if not host:
         return False
-    name = host.rsplit(":", 1)[0] if not host.startswith("[") else host[1:host.find("]")]
-    if name == "localhost":
+    name = _host_name(host)
+    if name == "localhost" or _name_allowed(name, allowed):
         return True
     try:
         ipaddress.ip_address(name)
@@ -238,10 +262,13 @@ class _Handler(BaseHTTPRequestHandler):
         if origin is None:
             return True  # not from a page's script (a navigation, curl)
         u = urlparse(origin)
-        return u.netloc == self.headers.get("Host")
+        if u.netloc == self.headers.get("Host"):
+            return True
+        # behind a reverse proxy that rewrites Host (to 127.0.0.1:port), the page's origin is the public name
+        return bool(u.hostname) and _name_allowed(u.hostname.lower().rstrip("."), self.ui.allowed_hosts)
 
     def _guard(self, post: bool = False) -> bool:
-        if not _host_ok(self.headers.get("Host")) or not self._origin_ok():
+        if not _host_ok(self.headers.get("Host"), self.ui.allowed_hosts) or not self._origin_ok():
             self._send(403, b"forbidden", "text/plain")
             return False
         if post and not hmac.compare_digest((self.headers.get("X-Webui-Token") or "").encode(), self.ui.token.encode()):

@@ -532,6 +532,10 @@ class Feed:
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--port", type=int, default=8097)
+    ap.add_argument("--host", default="127.0.0.1", help="address to bind (0.0.0.0: every interface)")
+    ap.add_argument("--allowed-hosts", default="",
+                    help="comma-separated domain names the viewer may be reached by (reverse proxy / tunnel): "
+                         "viewer.example.com, .example.com (and subdomains), * (any; no DNS-rebinding protection)")
     ap.add_argument("--slam-viewer", default="/mnt/disk-1/dev/slam-dev/slam_viewer",
                     help="the folder with the run manager (server.py)")
     ap.add_argument("--runs", default="/mnt/disk-1/datasets/slam_runs")
@@ -544,7 +548,8 @@ def main():
     mod = load_run_manager(Path(a.slam_viewer))
     runs = mod.Viewer(a)
 
-    ui = WebUI(title="SLAM viewer (viser)", panel=HERE / "panel.html", static=HERE, port=a.port)
+    ui = WebUI(title="SLAM viewer (viser)", panel=HERE / "panel.html", static=HERE, host=a.host, port=a.port,
+               allowed_hosts=a.allowed_hosts)
     perf = PerfMonitor(ui)
     feed = Feed(ui, runs, perf)
     views = Views(ui, bounds=feed.bounds)
