@@ -74,6 +74,7 @@ class Feed:
         self.last, self.stats, self.ended = None, {}, False
         self.sm: dict[int, np.ndarray] = {}
         self.sm_origin: dict[int, int] = {}  # submap -> its origin keyframe (the pose graph's node)
+        self.sm_op: dict[int, tuple] = {}  # submap -> its origin pose when it was sent (until a pose list has it)
         self.sm_free: dict[int, np.ndarray] = {}  # submap -> its clear area (--free-space: cells seen through, 20 cm)
         self.start_params: dict = {}
         self.poses: list[tuple[float, float, float]] = []
@@ -222,6 +223,10 @@ class Feed:
             self.sm[e["id"]] = p
             if "o" in e:
                 self.sm_origin[e["id"]] = int(e["o"])
+            if "op" in e:
+                self.sm_op[e["id"]] = tuple(e["op"])
+                if e["id"] >= len(self.poses):
+                    self.dirty_poses = True  # its frame placed at that pose now, not at the origin
             if e.get("free"):
                 f = np.asarray(e["free"], np.float32).reshape(-1, 2) / 100.0
                 self.sm_free[e["id"]] = np.c_[f, np.full(len(f), -0.02, np.float32)]
@@ -276,7 +281,7 @@ class Feed:
     def _cloud(self, i: int):
         p = self.sm[i]
         if i not in self.frames:
-            P = self.poses[i] if i < len(self.poses) else (0.0, 0.0, 0.0)
+            P = self.poses[i] if i < len(self.poses) else self.sm_op.get(i, (0.0, 0.0, 0.0))
             self.frames[i] = self.ui.scene.add_frame(f"/map/sm{i}", wxyz=quat_z(P[2]), position=(P[0], P[1], 0.0),
                                                      show_axes=False)
         sel = self.loops[self.sel] if 0 <= self.sel < len(self.loops) else None
@@ -298,8 +303,8 @@ class Feed:
             self.dirty_sm.clear()
             if self.dirty_poses:
                 for i, f in self.frames.items():
-                    if i < len(self.poses):
-                        P = self.poses[i]
+                    P = self.poses[i] if i < len(self.poses) else self.sm_op.get(i)
+                    if P is not None:
                         f.position, f.wxyz = (P[0], P[1], 0.0), quat_z(P[2])
                 self.dirty_poses = False
             if not self.framed and len(self.traj) > 5 and getattr(self, "on_first_map", None):
