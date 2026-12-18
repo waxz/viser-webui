@@ -759,6 +759,7 @@ def main():
     ui.get("/api/gpu/info")(wrap(lambda q: gpu.info()))
     ui.get("/api/gpu/jobs")(wrap(lambda q: gpu.list(str(q.get("run", "")) or None)))
     ui.post("/api/gpu/start")(wrap(lambda b: gpu.start(b)))
+    ui.get("/api/gpu/report")(wrap(lambda q: gpu.report(str(q.get("run", "")), str(q.get("job", "")))))
 
     @ui.post("/api/gpu/show")
     def gpu_show(b):

@@ -146,12 +146,24 @@ class GpuJobs:
     def _public(self, j: dict) -> dict:
         d = {k: j.get(k) for k in ("id", "run", "kind", "status", "stage", "progress", "options", "gt", "result",
                                    "error", "started", "ended")}
+        if d.get("result"):  # the report (with its error series) is served on its own
+            d["result"] = {k: v for k, v in d["result"].items() if k != "gt_report"}
+            d["report"] = bool(j["result"].get("gt_report"))
         d["compare"] = j.get("status") == "done" and (self.runs.runs_dir / j["run"] / "gpu" / f"{j['id']}.npz").exists()
         return d
 
     def list(self, run: str | None = None) -> list[dict]:
         with self.lock:
             return [self._public(j) for j in self.jobs if not run or j["run"] == run]
+
+    def report(self, run: str, jid: str) -> dict:
+        """The job's ground-truth error report: before / after (absolute after a rigid fit, heading, relative over 1 m and
+        10 m, path length) and the error along the path."""
+        p = self.trajectory(run, jid).with_suffix(".json")
+        r = json.loads(p.read_text()).get("gt_report") if p.exists() else None
+        if not r:
+            raise ValueError("no ground-truth report (the source has no ground truth, or the job predates reports)")
+        return r
 
     def compare(self, run: str, jid: str) -> dict:
         """The job's comparison: maps and trajectories before / after, accepted loops, the aligned ground truth."""

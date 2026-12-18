@@ -335,6 +335,7 @@ async function refreshGpuJobs() {
   let jobs = [];
   try { jobs = await vw.api("/api/gpu/jobs"); } catch { /* none */ }
   gpuJobsCache = jobs;
+  if (S && S.gpu) renderGpuReport();
   const shown = S && S.gpu_job;
   $("#gpujobs tbody").innerHTML = jobs.length ? jobs.map((j) => {
     const r = j.result || {};
@@ -370,8 +371,9 @@ let gpuJobsCache = [];
 function renderGpuCompare() {
   const g = S && S.gpu, card = $("#gpucmp");
   card.style.display = g ? "" : "none";
-  if (!g) return;
+  if (!g) { renderGpuReport(); return; }
   $("#gpushown").textContent = g.job;
+  renderGpuReport();
   $("#gpulayers").innerHTML = Object.entries(LAYERS).filter(([k]) => g.have[k]).map(([k, [c, label]]) =>
     `<label class="vw-switch" style="display: block"><input type="checkbox" data-layer="${k}" ${g.layers[k] ? "checked" : ""}>
      <span style="display: inline-block; width: 18px; height: 4px; background: ${c}; vertical-align: middle; margin-right: 6px"></span>${label}
@@ -389,6 +391,75 @@ function renderGpuCompare() {
     <tr><td>time</td><td>maps ${fmt(r.t_maps_s, 0)} s · GPU ${fmt(r.t_gpu_search_s, 0)} s · graph ${fmt(r.t_graph_s, 1)} s</td></tr>` : "";
 }
 function gpuJobs() { return gpuJobsCache; }
+
+// ---- ground-truth error report of the compared job ----------------------------------------------------------------
+let repKey = "";
+async function renderGpuReport() {
+  const g = S && S.gpu, card = $("#gpurep");
+  const j = g && gpuJobs().find((x) => x.id === g.job);
+  if (!g || !j || !j.report) { card.style.display = "none"; repKey = ""; return; }
+  const key = j.run + "|" + j.id;
+  if (key === repKey) return;
+  repKey = key;
+  let r;
+  try { r = await vw.api(`/api/gpu/report?run=${encodeURIComponent(j.run)}&job=${encodeURIComponent(j.id)}`); }
+  catch { card.style.display = "none"; return; }
+  card.style.display = "";
+  $("#gpurepjob").textContent = `${r.before.path_m} m · ${r.before.poses.toLocaleString()} poses`;
+  const B = r.before, A = r.after;
+  const row = (label, b, a, unit, k = 2, better = "lower") => {
+    if (b == null || a == null) return "";
+    const d = a - b, rel = Math.abs(b) > 1e-9 ? d / Math.abs(b) : 0;
+    const good = better === "lower" ? d < 0 : better === "one" ? Math.abs(a - 1) < Math.abs(b - 1) : d > 0;
+    const same = Math.abs(rel) < 0.02;
+    const mark = same ? `<span class="vw-hint">≈</span>` :
+      `<span style="color: ${good ? "#15803d" : "#b91c1c"}">${good ? "▼" : "▲"} ${Math.abs(100 * rel).toFixed(0)}%</span>`;
+    return `<tr><td>${label}</td><td style="text-align: right">${Number(b).toFixed(k)}</td>
+      <td style="text-align: right"><b>${Number(a).toFixed(k)}</b></td><td style="text-align: right">${mark}</td><td class="vw-hint">${unit}</td></tr>`;
+  };
+  const rp = (x, f) => (x ? x[f] : null);
+  $("#gpureptab").innerHTML = `<tr><th></th><th style="text-align: right">before</th><th style="text-align: right">after</th><th></th><th></th></tr>` +
+    row("absolute RMSE", B.ate_rmse_cm, A.ate_rmse_cm, "cm") + row("absolute median", B.ate_median_cm, A.ate_median_cm, "cm") +
+    row("absolute p95", B.ate_p95_cm, A.ate_p95_cm, "cm") + row("absolute max", B.ate_max_cm, A.ate_max_cm, "cm") +
+    row("heading RMSE", B.heading_rmse_deg, A.heading_rmse_deg, "°", 3) +
+    row("relative 1 m", rp(B.rpe_1m, "t_mean_cm"), rp(A.rpe_1m, "t_mean_cm"), "cm") +
+    row("relative 10 m", rp(B.rpe_10m, "t_mean_cm"), rp(A.rpe_10m, "t_mean_cm"), "cm") +
+    row("rotation / 10 m", rp(B.rpe_10m, "r_mean_deg"), rp(A.rpe_10m, "r_mean_deg"), "°", 3) +
+    row("path length / true", B.length_ratio, A.length_ratio, "", 4, "one");
+  drawErrChart(B.series, A.series);
+}
+function drawErrChart(b, a) {
+  const box = $("#gpuchart"), W = Math.max(260, box.clientWidth || 320), H = 150, m = { l: 40, r: 10, t: 22, b: 26 };
+  const xs = b.dist_m, xmax = xs[xs.length - 1] || 1, ymax = Math.max(...b.err_cm, ...a.err_cm, 1e-6);
+  const nice = (v) => { const p = Math.pow(10, Math.floor(Math.log10(v))); for (const f of [1, 2, 5, 10]) if (f * p >= v) return f * p; return 10 * p; };
+  const yt = nice(ymax / 3), ytop = Math.ceil(ymax / yt) * yt;
+  const X = (v) => m.l + (W - m.l - m.r) * v / xmax, Y = (v) => H - m.b - (H - m.t - m.b) * v / ytop;
+  const path = (d) => d.map((v, i) => `${i ? "L" : "M"}${X(xs[i]).toFixed(1)},${Y(v).toFixed(1)}`).join("");
+  let grid = "";
+  for (let v = 0; v <= ytop + 1e-9; v += yt)
+    grid += `<line x1="${m.l}" x2="${W - m.r}" y1="${Y(v)}" y2="${Y(v)}" stroke="#e5e7eb"/><text x="${m.l - 4}" y="${Y(v) + 3}" text-anchor="end" font-size="10" fill="#6b7280">${+v.toFixed(2)}</text>`;
+  const xt = nice(xmax / 4);
+  for (let v = 0; v <= xmax + 1e-9; v += xt) grid += `<text x="${X(v)}" y="${H - m.b + 13}" text-anchor="middle" font-size="10" fill="#6b7280">${+v.toFixed(0)}</text>`;
+  box.innerHTML = `<svg width="${W}" height="${H}" style="display: block">${grid}
+    <text x="${m.l}" y="12" font-size="10" fill="#6b7280">error (cm) along the path (m)</text>
+    <g font-size="10" fill="#374151"><rect x="${W - 150}" y="5" width="12" height="3" fill="#2563eb"/><text x="${W - 134}" y="10">before</text>
+      <rect x="${W - 90}" y="5" width="12" height="3" fill="#ea580c"/><text x="${W - 74}" y="10">after</text></g>
+    <path d="${path(b.err_cm)}" fill="none" stroke="#2563eb" stroke-width="2"/>
+    <path d="${path(a.err_cm)}" fill="none" stroke="#ea580c" stroke-width="2"/>
+    <line id="gpuxh" y1="${m.t}" y2="${H - m.b}" stroke="#9ca3af" stroke-dasharray="3 3" visibility="hidden"/>
+    <rect x="${m.l}" y="${m.t}" width="${W - m.l - m.r}" height="${H - m.t - m.b}" fill="transparent" id="gpuhit"/></svg>
+    <div id="gputip" class="vw-hint" style="position: absolute; display: none; background: #fff; border: 1px solid #e5e7eb; border-radius: 4px; padding: 3px 6px; pointer-events: none; white-space: nowrap"></div>`;
+  const hit = $("#gpuhit"), xh = $("#gpuxh"), tip = $("#gputip");
+  hit.onmousemove = (ev) => {
+    const r = hit.getBoundingClientRect(), d = (ev.clientX - r.left) / r.width * xmax;
+    let i = 0; while (i < xs.length - 1 && xs[i + 1] < d) i++;
+    xh.setAttribute("x1", X(xs[i])); xh.setAttribute("x2", X(xs[i])); xh.setAttribute("visibility", "visible");
+    tip.style.display = "block"; tip.innerHTML = `${xs[i].toFixed(1)} m · t ${b.t_s[i].toFixed(0)} s<br>
+      <span style="color:#2563eb">■</span> before ${b.err_cm[i].toFixed(1)} cm · <span style="color:#ea580c">■</span> after ${a.err_cm[i].toFixed(1)} cm`;
+    const x = X(xs[i]); tip.style.left = `${Math.min(x + 8, W - 170)}px`; tip.style.top = `${m.t}px`;
+  };
+  hit.onmouseleave = () => { xh.setAttribute("visibility", "hidden"); tip.style.display = "none"; };
+}
 function gpuLayers(layers, extra = {}) {
   const g = S && S.gpu;
   if (!g) return;

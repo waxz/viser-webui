@@ -152,6 +152,12 @@
       <button class="vw-btn small" data-preset="both">Both</button><button class="vw-btn small ghost" id="gpuhide">Close</button></div>
     <table class="vw-kv" id="gpucmpstats"></table>
   </div>
+  <div class="vw-card" id="gpurep" style="display: none"><h3>Ground-truth error <span class="vw-right vw-hint" id="gpurepjob"></span></h3>
+    <div class="vw-hint">Before: the run's trajectory. After: the GPU job's. Absolute error after the best rigid fit;
+      relative error over 1 m and 10 m of path (drift, no fit). Path distances on poses ≥ 10 cm apart.</div>
+    <table class="vw-table" id="gpureptab"></table>
+    <div id="gpuchart" style="position: relative; margin-top: 8px"></div>
+  </div>
 </section>
 
 <section class="vw-pane" id="tab-map">
