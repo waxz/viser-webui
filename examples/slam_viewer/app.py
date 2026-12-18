@@ -27,6 +27,7 @@ import numpy as np
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from gpu_jobs import GpuJobs  # noqa: E402
 from loop_editor import Editor  # noqa: E402
 from viser_webui import ApiError, File, PerfMonitor, Views, WebUI  # noqa: E402
 
@@ -76,7 +77,8 @@ class Feed:
         self.sm: dict[int, np.ndarray] = {}
         self.sm_origin: dict[int, int] = {}  # submap -> its origin keyframe (the pose graph's node)
         self.sm_op: dict[int, tuple] = {}  # submap -> its origin pose when it was sent (until a pose list has it)
-        self.overlay: dict = {"walls": None, "true_walls": None, "metrics": None}  # extracted walls (map frame)
+        self.overlay: dict = {"walls": None, "true_walls": None, "metrics": None,  # extracted walls (map frame)
+                              "gpu_traj": None, "gpu_job": None}  # a GPU job's refined trajectory (the run's frame)
         self.previewing = False  # a simulator environment shown alone (the run's map hidden)
         self.sm_free: dict[int, np.ndarray] = {}  # submap -> its clear area (--free-space: cells seen through, 20 cm)
         self.start_params: dict = {}
@@ -406,10 +408,15 @@ class Feed:
     def draw_overlay(self):
         sc = self.ui.scene
         with self.lock:
-            for k in ("walls", "walls_thick", "true_walls"):
+            for k in ("walls", "walls_thick", "true_walls", "gpu_traj"):
                 if k in self.handles:
                     self.handles.pop(k).remove()
             o = self.overlay
+            if o.get("gpu_traj") is not None and len(o["gpu_traj"]) > 1:
+                P = o["gpu_traj"]
+                self.handles["gpu_traj"] = sc.add_line_segments(
+                    "/overlay/gpu_traj", points=np.stack([P[:-1], P[1:]], 1), colors=(234, 88, 12),
+                    thickness=self.display.get("traj_width", 3.0) + 1.0, thickness_units="screen")
             if o.get("true_walls") is not None and self.display.get("true_walls", True):
                 self.handles["true_walls"] = sc.add_line_segments("/overlay/true", points=o["true_walls"], colors=(22, 163, 74),
                                                                   thickness=7.0, thickness_units="screen")
@@ -421,6 +428,17 @@ class Feed:
                 if T.any():  # thicker than 8 cm: a doubled wall
                     self.handles["walls_thick"] = sc.add_line_segments("/overlay/walls_thick", points=W[T], colors=(220, 38, 38),
                                                                        thickness=3.0, thickness_units="screen")
+
+    def set_gpu_traj(self, path: Path | None, job: str | None = None):
+        """Show a GPU job's refined trajectory over the run (orange), or remove it (None)."""
+        P = None
+        if path is not None:
+            a = np.loadtxt(path, ndmin=2)
+            step = max(1, len(a) // 20000)
+            P = np.c_[a[::step, 1], a[::step, 2], np.full(len(a[::step]), 0.05)].astype(np.float32)
+        with self.lock:
+            self.overlay["gpu_traj"], self.overlay["gpu_job"] = P, (job if P is not None else None)
+        self.draw_overlay()
 
     def _set_run_visible(self, v: bool):
         for k, h in list(self.handles.items()) + [(f"sm{i}", f) for i, f in self.frames.items()]:
@@ -503,7 +521,8 @@ class Feed:
                     "n": self.n, "t0": self.t0, "t1": self.t1,
                     "prog": {k: e[k] for k in ("i", "t", "el", "x", "y", "th")} if e else None,
                     "stats": {k: v for k, v in self.stats.items() if k != "e"}, "submaps": len(self.sm),
-                    "loops": len(self.loops), "sel": self.sel, "size": self.map_size(), "display": self.display}
+                    "loops": len(self.loops), "sel": self.sel, "size": self.map_size(), "display": self.display,
+                    "gpu_job": self.overlay.get("gpu_job")}
 
 
     def params(self):
@@ -544,6 +563,10 @@ def main():
     ap.add_argument("--input", action="append", default=[])
     ap.add_argument("--max-runs", type=int, default=2)
     ap.add_argument("--mem", default="8G")
+    ap.add_argument("--gpu-python", default=str(Path.home() / ".venv-robot/bin/python"),
+                    help="a Python with PyTorch (CUDA) for the offline GPU jobs")
+    ap.add_argument("--gpu-script", default=None,
+                    help="the GPU loop search (default: <slam-viewer>/../scripts/bench/gpu_loop_search.py)")
     a = ap.parse_args()
     mod = load_run_manager(Path(a.slam_viewer))
     runs = mod.Viewer(a)
@@ -570,6 +593,8 @@ def main():
 
     feed.on_first_map = frame_new
     editor = Editor(ui, feed, runs, mod)
+    gpu = GpuJobs(runs, mod, a.gpu_python,
+                  Path(a.gpu_script) if a.gpu_script else Path(a.slam_viewer).resolve().parent / "scripts/bench/gpu_loop_search.py")
 
     # ---- the loop editor -------------------------------------------------------------------------------------
     def edit(fn):
@@ -686,6 +711,35 @@ def main():
         if not p.exists():
             raise ApiError("extract the walls first")
         return File(p, f"{feed.run}-walls.{kind}", {"dxf": "application/dxf", "svg": "image/svg+xml", "json": "application/json"}[kind])
+
+    # ---- offline GPU jobs on finished runs ---------------------------------------------------------------------------
+    ui.get("/api/gpu/info")(wrap(lambda q: gpu.info()))
+    ui.get("/api/gpu/jobs")(wrap(lambda q: gpu.list(str(q.get("run", "")) or None)))
+    ui.post("/api/gpu/start")(wrap(lambda b: gpu.start(b)))
+
+    @ui.post("/api/gpu/show")
+    def gpu_show(b):
+        run, job = str(b.get("run", "")), str(b.get("job", ""))
+        if not b.get("on", True):
+            feed.set_gpu_traj(None)
+            return {"shown": None}
+        try:
+            p = gpu.trajectory(run, job)
+        except ValueError as e:
+            raise ApiError(str(e)) from None
+        if feed.run != run:
+            feed.open(run, 0.0)  # the job's run, so the trajectory is drawn over its own map
+            time.sleep(0.3)
+        feed.set_gpu_traj(p, job)
+        return {"shown": job}
+
+    @ui.get("/api/gpu/download")
+    def gpu_download(q):
+        try:
+            p = gpu.trajectory(str(q.get("run", "")), str(q.get("job", "")))
+        except ValueError as e:
+            raise ApiError(str(e)) from None
+        return File(p, f"{q.get('run')}-{p.name}", "text/plain")
 
     @ui.get("/api/state")
     def state(_q):

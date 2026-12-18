@@ -12,6 +12,7 @@
   <button data-tab="perf" title="cycle time, real-time budget, lag and speed">Performance</button>
   <button data-tab="loops" title="every loop event; the interactive editor (accept, reject, pair, manual loops)">Loop closure <span class="vw-count" id="nloops">0</span></button>
   <button data-tab="map">Map</button>
+  <button data-tab="gpu" title="offline jobs on a finished run, on the GPU: exhaustive loop search and a robust pose graph">GPU</button>
 </nav>
 
 <section class="vw-pane" id="tab-run">
@@ -127,6 +128,22 @@
       <button data-v="out">not in graph</button></span></div>
     <div class="vw-scroll"><table class="vw-table" id="looptab"><thead><tr><th class="l">outcome</th><th class="l">trigger</th><th>scan</th><th>time s</th>
       <th>corr cm</th><th>d&theta; &deg;</th><th>graph</th></tr></thead><tbody></tbody></table></div></div>
+</section>
+
+<section class="vw-pane" id="tab-gpu">
+  <div class="vw-card"><h3>Loop search <span class="vw-right vw-hint">offline, on a finished run</span></h3>
+    <div class="vw-hint">Every revisit pair of keyframes matched on the GPU around the run's own trajectory; accepted
+      loops (inliers, a clear peak, a drift gate) go into a robust pose graph. The refined trajectory is drawn in orange;
+      with a ground truth, the error before and after.</div>
+    <div class="vw-row">run <select id="gpurun" style="max-width: 70%"></select></div>
+    <table class="vw-kv" id="gpuopts"></table>
+    <div class="vw-row"><label class="vw-switch" title="rebuild the trajectory with the wheel odometry's travelled distance (only where the scan cannot see forward motion; harmful where the odometry is biased)"><input type="checkbox" id="gpuodom"> odometry distance</label></div>
+    <div class="vw-row"><button class="vw-btn primary" id="gpustart">Run on GPU</button><span class="vw-hint" id="gpumsg"></span></div>
+  </div>
+  <div class="vw-card"><h3>Jobs</h3>
+    <div class="vw-scroll" style="max-height: 320px"><table class="vw-table" id="gpujobs"><tbody></tbody></table></div>
+    <div class="vw-row"><button class="vw-btn small ghost" id="gpuhide">Hide trajectory</button><span class="vw-hint" id="gpushown"></span></div>
+  </div>
 </section>
 
 <section class="vw-pane" id="tab-map">

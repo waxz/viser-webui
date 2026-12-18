@@ -310,6 +310,55 @@ vw.views($("#views"));
 vw.perfBadge($("#perfbadge"));
 vw.perfPanel($("#perfpanel"));
 
+// ---- GPU: offline jobs on finished runs -----------------------------------------------------------------------------
+let GPU = null, gpuPoll = null;
+async function loadGpu() {
+  try { GPU = await vw.api("/api/gpu/info"); } catch (e) { GPU = { available: false, why: e.message, options: {} }; }
+  $("#gpuopts").innerHTML = Object.entries(GPU.options || {}).map(([k, o]) =>
+    `<tr title="${o.help}"><td>${k.replace(/_/g, " ")}</td><td><input data-k="${k}" type="number" step="any" min="${o.min}" max="${o.max}" value="${o.default}" style="width: 80px"></td></tr>`).join("");
+  $("#gpustart").disabled = !GPU.available;
+  $("#gpumsg").textContent = GPU.available ? "" : "unavailable: " + (GPU.why || "");
+  fillGpuRuns();
+  refreshGpuJobs();
+}
+function fillGpuRuns() {
+  const sel = $("#gpurun"), cur = sel.value || (S && S.run);
+  const ok = runs.filter((r) => r.status !== "running" && r.framework !== "cartographer");
+  sel.innerHTML = ok.map((r) => `<option value="${r.id}">${r.id}</option>`).join("");
+  if (cur && ok.some((r) => r.id === cur)) sel.value = cur;
+}
+const pct = (j) => j.status === "running" ? `${j.stage} ${Math.round(100 * (j.progress || 0))}%` : j.status;
+async function refreshGpuJobs() {
+  let jobs = [];
+  try { jobs = await vw.api("/api/gpu/jobs"); } catch { /* none */ }
+  const shown = S && S.gpu_job;
+  $("#gpujobs tbody").innerHTML = jobs.length ? jobs.map((j) => {
+    const r = j.result || {};
+    const err = r.ate_before_cm != null ? `${fmt(r.ate_before_cm, 1)} → <b>${fmt(r.ate_after_cm, 1)}</b> cm` : "no ground truth";
+    const loops = j.result ? `${r.accepted}/${r.pairs} loops` : "";
+    const opts = j.options && j.options.odom_dist ? " · odom distance" : "";
+    return `<tr class="${shown === j.id ? "sel" : ""}"><td style="white-space: normal">
+      <div style="word-break: break-all">${j.run}</div>
+      <div class="vw-hint">${j.id}${opts} · <b>${pct(j)}</b></div>
+      ${j.error ? `<div class="vw-hint" style="color:#dc2626">${j.error}</div>` : ""}
+      ${j.result ? `<div>${err} · ${loops} · ${fmt(r.t_gpu_search_s, 0)} s GPU</div>` : ""}
+      ${j.status === "done" ? `<div class="vw-row"><button class="vw-btn small" data-show="${j.run}|${j.id}">Show</button>
+        <a class="vw-btn small ghost" href="/api/gpu/download?run=${encodeURIComponent(j.run)}&job=${encodeURIComponent(j.id)}" download>TUM</a></div>` : ""}</td></tr>`;
+  }).join("") : `<tr><td class="vw-hint">no jobs yet</td></tr>`;
+  for (const b of $("#gpujobs").querySelectorAll("button[data-show]")) {
+    b.onclick = () => { const [run, job] = b.dataset.show.split("|"); vw.api("/api/gpu/show", { run, job, on: true }).then(refreshGpuJobs, err); };
+  }
+  $("#gpushown").textContent = shown ? `shown: ${shown}` : "";
+  if (jobs.some((j) => j.status === "running")) { if (!gpuPoll) gpuPoll = setInterval(refreshGpuJobs, 1500); }
+  else if (gpuPoll) { clearInterval(gpuPoll); gpuPoll = null; }
+}
+$("#gpustart").onclick = async () => {
+  const b = { run: $("#gpurun").value, odom_dist: $("#gpuodom").checked };
+  for (const i of $("#gpuopts").querySelectorAll("input[data-k]")) b[i.dataset.k] = Number(i.value);
+  try { await vw.api("/api/gpu/start", b); $("#gpumsg").textContent = "started"; refreshGpuJobs(); } catch (e) { err(e); }
+};
+$("#gpuhide").onclick = () => vw.api("/api/gpu/show", { on: false }).then(refreshGpuJobs, err);
+
 (async function init() {
   S = await vw.api("/api/state");
   await refreshRuns();
@@ -317,6 +366,8 @@ vw.perfPanel($("#perfpanel"));
   loadSim().catch(err);
   refreshJobs().catch(() => {});
   setInterval(refreshRuns, 5000);
+  loadGpu();
+  setInterval(() => { fillGpuRuns(); }, 5000);
   try { renderEditor(await vw.api("/api/edit/status")); } catch { /* none */ }
   loadEvents();
 })();
