@@ -30,7 +30,7 @@ DNS-rebinding page names it by its own domain); a request from a page must come 
 must carry the session token the page gets in a <meta> tag. A page on another site therefore cannot call the API.
 allowed_hosts adds domain names the server may be reached by (a reverse proxy or tunnel on a custom domain):
 "viewer.example.com" exactly, ".example.com" or "*.example.com" for it and its subdomains, "*" for any name (no
-DNS-rebinding protection). Whoever can open the page through such a name can use the API: put authentication in the
+DNS-rebinding protection; a page's origin must still be the name it was loaded by). Whoever can open the page through such a name can use the API: put authentication in the
 proxy in front.
 Standard library only (besides viser).
 """
@@ -262,10 +262,12 @@ class _Handler(BaseHTTPRequestHandler):
         if origin is None:
             return True  # not from a page's script (a navigation, curl)
         u = urlparse(origin)
-        if u.netloc == self.headers.get("Host"):
-            return True
-        # behind a reverse proxy that rewrites Host (to 127.0.0.1:port), the page's origin is the public name
-        return bool(u.hostname) and _name_allowed(u.hostname.lower().rstrip("."), self.ui.allowed_hosts)
+        if u.netloc and u.netloc in (self.headers.get("Host"), self.headers.get("X-Forwarded-Host")):
+            return True  # the page's own origin (X-Forwarded-Host: a proxy that rewrites Host; a page cannot set it)
+        # a proxy that rewrites Host and does not forward it: an origin named explicitly in allowed_hosts ("*" is not
+        # a licence for every site's pages: it only lets the server be reached by any name)
+        explicit = tuple(h for h in self.ui.allowed_hosts if h != "*")
+        return bool(u.hostname) and _name_allowed(u.hostname.lower().rstrip("."), explicit)
 
     def _guard(self, post: bool = False) -> bool:
         if not _host_ok(self.headers.get("Host"), self.ui.allowed_hosts) or not self._origin_ok():

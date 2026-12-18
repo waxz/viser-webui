@@ -156,3 +156,22 @@ def test_allowed_hosts(tmp_path):
         assert req(ui, "GET", "/api/echo", headers={"Origin": "https://evil.example"})[0] == 403
     finally:
         ui.stop()
+
+
+def test_allowed_hosts_star(tmp_path):
+    (tmp_path / "panel.html").write_text("<div>p</div>")
+    ui = WebUI(title="t", panel=tmp_path / "panel.html", port=0, allowed_hosts="*")
+
+    @ui.get("/api/echo")
+    def echo(q):
+        return {"q": q}
+
+    ui.start()
+    try:
+        assert req(ui, "GET", "/", headers={"Host": "any.domain.example"})[0] == 200          # any name
+        assert req(ui, "GET", "/api/echo", headers={"Host": "my.site", "Origin": "https://my.site"})[0] == 200
+        assert req(ui, "GET", "/api/echo", headers={"Host": "my.site", "Origin": "https://evil.example"})[0] == 403
+        # a proxy rewriting Host but forwarding the public name
+        assert req(ui, "GET", "/api/echo", headers={"X-Forwarded-Host": "my.site", "Origin": "https://my.site"})[0] == 200
+    finally:
+        ui.stop()
