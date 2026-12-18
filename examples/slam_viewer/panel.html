@@ -45,6 +45,10 @@
     <div class="vw-row" title="the scan matcher of the front end (cpp_frontend/matchers.hpp); every check and the loop closure stay the same">matcher
       <select id="matcher"></select></div>
     <div class="vw-hint" id="matcherabout" style="margin: -2px 0 4px"></div>
+    <div class="vw-row" title="the pose-graph solver (ct_kfmap.hpp); all minimise the same graph">solver
+      <select id="solver"></select></div>
+    <div class="vw-row" title="loop candidate sources; each candidate is verified by the same search">loop detectors
+      <span id="detectors"></span></div>
     <div class="vw-row">segments <input id="segments" placeholder="all scans (e.g. 5118:5800,10999:11600)" size="27"></div>
     <div class="vw-row"><button class="vw-btn primary" id="startbtn">&#9654; Start</button>
       <button class="vw-btn danger" id="stopbtn" title="stop the shown SLAM run">&#9632; Stop</button></div>

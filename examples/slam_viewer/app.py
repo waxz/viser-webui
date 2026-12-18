@@ -511,6 +511,10 @@ def main():
     def matchers(_q):
         return runs.matchers()
 
+    @ui.get("/api/backends")
+    def backends(_q):
+        return runs.backends()
+
     @ui.get("/api/state")
     def state(_q):
         return feed.state()

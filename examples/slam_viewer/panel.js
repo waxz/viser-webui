@@ -48,7 +48,8 @@ $("#startbtn").onclick = async () => {
   const flags = [...$("#flags").querySelectorAll("input:checked")].map((i) => i.value);
   try {
     await vw.api("/api/start", { dataset: $("#ds").value, framework: fw, flags: fw === "ours" ? flags : [], params: {},
-                                 matcher: $("#matcher").value,
+                                 matcher: $("#matcher").value, solver: $("#solver").value,
+                                 detectors: [...$("#detectors").querySelectorAll("input:checked")].map((i) => i.value),
                                  label: $("#label").value || "run", segments: $("#segments").value.trim(),
                                  realtime: Number($("#speed").value), frames: vw.seg($("#frames")) });
     await refreshRuns();
@@ -58,6 +59,8 @@ $("#fw").addEventListener("change", () => {
   const ours = vw.seg($("#fw")) === "ours";
   for (const i of $("#flags").querySelectorAll("input")) i.disabled = !ours;
   $("#matcher").disabled = !ours;
+  $("#solver").disabled = !ours;
+  for (const i of $("#detectors").querySelectorAll("input")) i.disabled = !ours;
 });
 let MATCHERS = [];
 async function loadMatchers() {
@@ -71,6 +74,14 @@ function aboutMatcher() {
 }
 $("#matcher").onchange = aboutMatcher;
 loadMatchers().catch(err);
+const DET_ABOUT = { radius: "submap origins within the uncertainty-scaled radius", overlap: "the trajectory or the scan on a submap's footprint",
+  place: "corners and intersections matched by a polar descriptor", sc: "Scan Context: ring-key retrieval, sector-shift cosine distance" };
+async function loadBackends() {
+  const b = await vw.api("/api/backends");
+  $("#solver").innerHTML = b.solvers.map((s) => `<option value="${s.name}" title="${s.about}" ${s.available ? "" : "disabled"}>${s.name}${s.available ? "" : " (not built)"}</option>`).join("");
+  $("#detectors").innerHTML = b.detectors.map((d) => `<label class="vw-switch" title="${DET_ABOUT[d] || d}"><input type="checkbox" value="${d}" ${d === "sc" ? "" : "checked"}> ${d}</label>`).join(" ");
+}
+loadBackends().catch(err);
 
 // ---- replay ------------------------------------------------------------------------------------------------------
 function replay(src) {
