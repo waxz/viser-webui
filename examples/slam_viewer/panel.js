@@ -211,7 +211,8 @@ $("#psize").onchange = (e) => vw.api("/api/display", { point_size: Number(e.targ
 $("#twidth").onchange = (e) => vw.api("/api/display", { traj_width: Number(e.target.value) }).catch(err);
 $("#showscan").onchange = (e) => vw.api("/api/display", { scan: e.target.checked }).catch(err);
 $("#showfree").onchange = (e) => vw.api("/api/display", { free: e.target.checked }).catch(err);
-const WALL_ROWS = [["segments", "segments"], ["length_m", "length (m)"], ["coverage_pct", "true walls found (%)"],
+const WALL_ROWS = [["segments", "lines"], ["arcs", "arcs"], ["arc_centre_err_cm", "arc centre error (cm)"], ["arc_radius_err_cm", "arc radius error (cm)"],
+  ["ridge_noise_cm", "map noise (cm)"], ["length_m", "length (m)"], ["coverage_pct", "true walls found (%)"],
   ["precision_pct", "on true walls (%)"], ["on_clutter_pct", "on obstacles (%)"], ["spurious_pct", "on nothing (%)"],
   ["offset_cm_mean", "offset from the true wall (cm)"], ["angle_err_deg_mean", "angle error (°)"],
   ["thickness_median_cm", "wall thickness, median (cm)"], ["thick_over_8cm_pct", "doubled (> 8 cm thick, % of length)"],
@@ -219,9 +220,10 @@ const WALL_ROWS = [["segments", "segments"], ["length_m", "length (m)"], ["cover
 $("#wallsbtn").onclick = async () => {
   $("#wallmetrics").innerHTML = `<tr><td class="vw-hint">extracting…</td></tr>`;
   try {
-    const r = await vw.api("/api/walls", { snap: $("#wallsnap").checked }), m = r.metrics || {};
+    const r = await vw.api("/api/walls", { snap: $("#wallsnap").checked, mode: vw.seg($("#wallmode")) }), m = r.metrics || {};
     $("#wallmetrics").innerHTML = WALL_ROWS.filter(([k]) => m[k] !== undefined && m[k] !== null).map(([k, lab]) => `<tr><td>${lab}</td><td>${m[k]}</td></tr>`).join("") +
-      `<tr><td>dominant directions (°)</td><td>${(r.directions_deg || []).join(", ")}</td></tr>`;
+      `<tr><td>dominant directions (°)</td><td>${(r.directions_deg || []).join(", ")}</td></tr>` +
+      (r.arcs || []).map((a, i) => `<tr><td>arc ${i + 1}</td><td>r ${a.r.toFixed(2)} m · ${(a.a1 - a.a0).toFixed(0)}° · centre (${a.c[0].toFixed(2)}, ${a.c[1].toFixed(2)})</td></tr>`).join("");
   } catch (e) { $("#wallmetrics").innerHTML = `<tr><td class="vw-hint">${e.message}</td></tr>`; }
 };
 $("#showwalls").onchange = (e) => vw.api("/api/display", { walls: e.target.checked }).catch(err);

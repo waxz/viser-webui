@@ -130,9 +130,11 @@
 </section>
 
 <section class="vw-pane" id="tab-map">
-  <div class="vw-card"><h3>Walls <span class="vw-right vw-hint">line segments from the map (CAD style)</span></h3>
+  <div class="vw-card"><h3>Walls <span class="vw-right vw-hint">lines and arcs from the map (CAD style)</span></h3>
     <div class="vw-row"><button class="vw-btn primary small" id="wallsbtn" title="extract the shown run's walls; on a simulation, scored against the true floor plan">Extract walls</button>
       <label class="vw-switch" title="turn walls within 4 deg of a dominant direction onto it"><input type="checkbox" id="wallsnap"> snap to axes</label></div>
+    <div class="vw-row">primitives <span class="vw-seg" id="wallmode"><button data-v="field" class="on" title="lines and arcs from the map's gradient field">lines + arcs</button>
+      <button data-v="lines" title="lines only (dominant directions, region growing)">lines</button></span></div>
     <div class="vw-row"><label class="vw-switch"><input type="checkbox" id="showwalls" checked> walls</label>
       <label class="vw-switch" title="simulations: the environment's walls"><input type="checkbox" id="showtrue" checked> true walls</label>
       <a class="vw-btn small" id="dlsvg" href="/api/walls/download?kind=svg" download>SVG</a>

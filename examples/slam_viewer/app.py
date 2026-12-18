@@ -385,10 +385,22 @@ class Feed:
                 out.append([[x0, y0, 0.03], [x1, y1, 0.03]])
             return np.asarray(out, np.float32) if out else None
 
+        def arc_lines(cx, cy, r, a0, a1, n=48):  # an arc as a polyline
+            t = np.radians(np.linspace(a0, a1, n))
+            x, y = cx + r * np.cos(t), cy + r * np.sin(t)
+            return [[x[i], y[i], x[i + 1], y[i + 1]] for i in range(n - 1)]
+
+        S = [[*q["p0"], *q["p1"]] for q in w.get("segments", [])]
+        T = [q["thickness"] > 0.08 for q in w.get("segments", [])]
+        for a in w.get("arcs", []):
+            L = arc_lines(*a["c"], a["r"], a["a0"], a["a1"])
+            S += L
+            T += [a["thickness"] > 0.08] * len(L)
+        G = list(w.get("true_walls", []))
+        for a in w.get("true_arcs", []):
+            G += arc_lines(*a)
         with self.lock:
-            self.overlay = {"walls": segs([[*q["p0"], *q["p1"]] for q in w.get("segments", [])]),
-                            "thick": np.array([q["thickness"] > 0.08 for q in w.get("segments", [])], bool),
-                            "true_walls": segs(w.get("true_walls", [])), "metrics": w.get("metrics")}
+            self.overlay = {"walls": segs(S), "thick": np.array(T, bool), "true_walls": segs(G), "metrics": w.get("metrics")}
         self.draw_overlay()
 
     def draw_overlay(self):
@@ -652,11 +664,12 @@ def main():
         if not feed.run or feed.run.startswith("record:"):
             raise ApiError("show a run first (walls are extracted from a run's trajectory)")
         try:
-            w = runs.walls(feed.run, bool(b.get("snap")))
+            w = runs.walls(feed.run, bool(b.get("snap")), str(b.get("mode") or "field"))
         except (ValueError, RuntimeError) as e:
             raise ApiError(str(e)) from None
         feed.set_walls(w)
         return {"metrics": w.get("metrics"), "directions_deg": w.get("directions_deg"), "segments": len(w.get("segments", [])),
+                "arcs": [{k: a[k] for k in ("c", "r", "a0", "a1", "thickness")} for a in w.get("arcs", [])],
                 "frame": w.get("frame")}
 
     @ui.get("/api/walls/download")
