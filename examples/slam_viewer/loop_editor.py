@@ -208,7 +208,8 @@ class Editor:
         ds = self.runs.dataset(meta.get("dataset", ""))
         if not ds or not ds.get("relations") or not ds.get("data"):
             return None
-        sys.path.insert(0, str(Path(self.mod.__file__).resolve().parent.parent))
+        root = Path(self.mod.__file__).resolve().parent.parent  # slam-dev: the evaluation modules in scripts/
+        sys.path.insert(0, str(root / "scripts" if (root / "scripts").is_dir() else root))
         import eval_relations as ER
 
         R = np.loadtxt(ds["relations"], ndmin=2)

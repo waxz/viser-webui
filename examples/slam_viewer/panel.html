@@ -30,6 +30,9 @@
       <label class="vw-switch"><input type="checkbox" value="--lc-free-side"> free side</label>
       <label class="vw-switch"><input type="checkbox" value="--lc-pair-info"> corridor-aware pairing</label>
       <label class="vw-switch" title="laser beams clear ghost points (people, misplaced scans) in each submap and across overlapping submaps; the clear area is shown"><input type="checkbox" value="--free-space"> free space</label>
+      <label class="vw-switch" title="after the run: every keyframe aligned against the whole map, re-optimised (3 passes): removes doubled walls between passes"><input type="checkbox" value="--map-opt"> map optimisation</label>
+      <label class="vw-switch" title="the wide loop search by branch and bound over cached grid pyramids: the best pose exhaustively, about 7x faster"><input type="checkbox" value="--lc-bnb" checked> fast loop search</label>
+      <label class="vw-switch" title="loop search and optimisation on a worker thread: tracking stays real time; loops land a few keyframes later (results depend on timing)"><input type="checkbox" value="--async" checked> loop search in background</label>
     </div>
     <div class="vw-row" title="a live sensor: each frame arrives at its log time (x this speed); max: as fast as SLAM goes">speed
       <select id="speed"><option value="0">max</option><option value="1">1&times;</option><option value="2">2&times;</option>
@@ -39,6 +42,9 @@
       <button data-v="step" class="on" title="every frame, frame by frame: the sensor's clock waits for SLAM (nothing missed; the speed may fall short)">every frame (step)</button>
       <button data-v="latest" title="a live system: when SLAM is behind it works on the newest frame and drops older ones">newest (drop)</button>
       <button data-v="queue" title="every frame, queued: SLAM falls behind (the lag grows)">every frame (queue)</button></span></div>
+    <div class="vw-row" title="the scan matcher of the front end (cpp_frontend/matchers.hpp); every check and the loop closure stay the same">matcher
+      <select id="matcher"></select></div>
+    <div class="vw-hint" id="matcherabout" style="margin: -2px 0 4px"></div>
     <div class="vw-row">segments <input id="segments" placeholder="all scans (e.g. 5118:5800,10999:11600)" size="27"></div>
     <div class="vw-row"><button class="vw-btn primary" id="startbtn">&#9654; Start</button>
       <button class="vw-btn danger" id="stopbtn" title="stop the shown SLAM run">&#9632; Stop</button></div>

@@ -507,6 +507,10 @@ def main():
     def list_runs(_q):
         return runs.runs()
 
+    @ui.get("/api/matchers")
+    def matchers(_q):
+        return runs.matchers()
+
     @ui.get("/api/state")
     def state(_q):
         return feed.state()

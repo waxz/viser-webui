@@ -13,7 +13,7 @@ let records = [];
 async function refreshRuns() {
   [runs, records] = await Promise.all([vw.api("/api/runs"), vw.api("/api/records").catch(() => [])]);
   const sel = $("#runsel"), cur = S && S.run;
-  sel.innerHTML = runs.map((r) => `<option value="${r.id}">${r.status === "running" ? "● " : ""}${r.framework === "cartographer" ? "[carto] " : ""}${r.id}</option>`).join("") +
+  sel.innerHTML = runs.map((r) => `<option value="${r.id}">${r.status === "running" ? "● " : ""}${r.framework === "cartographer" ? "[carto] " : ""}${r.matcher && r.matcher !== "ct" ? "[" + r.matcher + "] " : ""}${r.id}</option>`).join("") +
     (cur && cur.startsWith("record:") ? `<option value="${cur}">${cur}</option>` : "");
   if (cur) sel.value = cur;
   // the replay tab: runs and records
@@ -48,12 +48,29 @@ $("#startbtn").onclick = async () => {
   const flags = [...$("#flags").querySelectorAll("input:checked")].map((i) => i.value);
   try {
     await vw.api("/api/start", { dataset: $("#ds").value, framework: fw, flags: fw === "ours" ? flags : [], params: {},
+                                 matcher: $("#matcher").value,
                                  label: $("#label").value || "run", segments: $("#segments").value.trim(),
                                  realtime: Number($("#speed").value), frames: vw.seg($("#frames")) });
     await refreshRuns();
   } catch (e) { err(e); }
 };
-$("#fw").addEventListener("change", () => { for (const i of $("#flags").querySelectorAll("input")) i.disabled = vw.seg($("#fw")) !== "ours"; });
+$("#fw").addEventListener("change", () => {
+  const ours = vw.seg($("#fw")) === "ours";
+  for (const i of $("#flags").querySelectorAll("input")) i.disabled = !ours;
+  $("#matcher").disabled = !ours;
+});
+let MATCHERS = [];
+async function loadMatchers() {
+  MATCHERS = await vw.api("/api/matchers");
+  $("#matcher").innerHTML = MATCHERS.map((m) => `<option value="${m.name}" ${m.available ? "" : "disabled"}>${m.name}${m.available ? "" : " (not built)"}</option>`).join("");
+  aboutMatcher();
+}
+function aboutMatcher() {
+  const m = MATCHERS.find((x) => x.name === $("#matcher").value);
+  $("#matcherabout").textContent = m ? m.about : "";
+}
+$("#matcher").onchange = aboutMatcher;
+loadMatchers().catch(err);
 
 // ---- replay ------------------------------------------------------------------------------------------------------
 function replay(src) {
