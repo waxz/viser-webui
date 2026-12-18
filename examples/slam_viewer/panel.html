@@ -142,7 +142,15 @@
   </div>
   <div class="vw-card"><h3>Jobs</h3>
     <div class="vw-scroll" style="max-height: 320px"><table class="vw-table" id="gpujobs"><tbody></tbody></table></div>
-    <div class="vw-row"><button class="vw-btn small ghost" id="gpuhide">Hide trajectory</button><span class="vw-hint" id="gpushown"></span></div>
+  </div>
+  <div class="vw-card" id="gpucmp" style="display: none"><h3>Compare <span class="vw-right vw-hint" id="gpushown"></span></h3>
+    <div class="vw-hint">Before: the run's own trajectory and the map from it. After: the GPU job's. Both maps are built
+      the same way from the same scans, so their difference is the trajectory's.</div>
+    <div id="gpulayers"></div>
+    <div class="vw-row"><label class="vw-switch" title="the run's live map, trajectory and loops (as SLAM drew them)"><input type="checkbox" id="gpurun_vis" checked> the run's own view</label></div>
+    <div class="vw-row"><button class="vw-btn small" data-preset="before">Before</button><button class="vw-btn small" data-preset="after">After</button>
+      <button class="vw-btn small" data-preset="both">Both</button><button class="vw-btn small ghost" id="gpuhide">Close</button></div>
+    <table class="vw-kv" id="gpucmpstats"></table>
   </div>
 </section>
 

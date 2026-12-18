@@ -122,8 +122,11 @@ $("#rpexport").onclick = async () => {
 };
 
 // ---- state (twice a second) --------------------------------------------------------------------------------------
+let lastGpuKey = "";
 vw.on("state", (s) => {
   S = s; controls();
+  const gk = JSON.stringify(s.gpu || null);
+  if (gk !== lastGpuKey) { lastGpuKey = gk; renderGpuCompare(); }
   if (s.replay > 0) {
     const all = s.t1 - s.t0, at = s.replay_t || 0;
     $("#rpbar").style.width = `${(100 * at / Math.max(all, 1e-6)).toFixed(1)}%`;
@@ -331,6 +334,7 @@ const pct = (j) => j.status === "running" ? `${j.stage} ${Math.round(100 * (j.pr
 async function refreshGpuJobs() {
   let jobs = [];
   try { jobs = await vw.api("/api/gpu/jobs"); } catch { /* none */ }
+  gpuJobsCache = jobs;
   const shown = S && S.gpu_job;
   $("#gpujobs tbody").innerHTML = jobs.length ? jobs.map((j) => {
     const r = j.result || {};
@@ -342,13 +346,16 @@ async function refreshGpuJobs() {
       <div class="vw-hint">${j.id}${opts} · <b>${pct(j)}</b></div>
       ${j.error ? `<div class="vw-hint" style="color:#dc2626">${j.error}</div>` : ""}
       ${j.result ? `<div>${err} · ${loops} · ${fmt(r.t_gpu_search_s, 0)} s GPU</div>` : ""}
-      ${j.status === "done" ? `<div class="vw-row"><button class="vw-btn small" data-show="${j.run}|${j.id}">Show</button>
+      ${j.status === "done" ? `<div class="vw-row"><button class="vw-btn small" data-show="${j.run}|${j.id}" title="${j.compare ? "maps and trajectories before and after, in the 3D view" : "the refined trajectory (an older job: no maps)"}">${j.compare ? "Compare" : "Show"}</button>
         <a class="vw-btn small ghost" href="/api/gpu/download?run=${encodeURIComponent(j.run)}&job=${encodeURIComponent(j.id)}" download>TUM</a></div>` : ""}</td></tr>`;
   }).join("") : `<tr><td class="vw-hint">no jobs yet</td></tr>`;
   for (const b of $("#gpujobs").querySelectorAll("button[data-show]")) {
-    b.onclick = () => { const [run, job] = b.dataset.show.split("|"); vw.api("/api/gpu/show", { run, job, on: true }).then(refreshGpuJobs, err); };
+    b.onclick = () => {
+      const [run, job] = b.dataset.show.split("|");
+      vw.api("/api/gpu/show", { run, job, on: true }).then((r) => { if (S) S.gpu = r.gpu; refreshGpuJobs(); }, err);
+    };
   }
-  $("#gpushown").textContent = shown ? `shown: ${shown}` : "";
+  renderGpuCompare();
   if (jobs.some((j) => j.status === "running")) { if (!gpuPoll) gpuPoll = setInterval(refreshGpuJobs, 1500); }
   else if (gpuPoll) { clearInterval(gpuPoll); gpuPoll = null; }
 }
@@ -357,7 +364,44 @@ $("#gpustart").onclick = async () => {
   for (const i of $("#gpuopts").querySelectorAll("input[data-k]")) b[i.dataset.k] = Number(i.value);
   try { await vw.api("/api/gpu/start", b); $("#gpumsg").textContent = "started"; refreshGpuJobs(); } catch (e) { err(e); }
 };
-$("#gpuhide").onclick = () => vw.api("/api/gpu/show", { on: false }).then(refreshGpuJobs, err);
+const LAYERS = { map_in: ["#3b82f6", "map before"], map_out: ["#ea580c", "map after"], traj_in: ["#2563eb", "trajectory before"],
+  traj_out: ["#ea580c", "trajectory after"], gt: ["#86efac", "ground truth (aligned, wide band)"], loops: ["#9333ea", "accepted loops"] };
+let gpuJobsCache = [];
+function renderGpuCompare() {
+  const g = S && S.gpu, card = $("#gpucmp");
+  card.style.display = g ? "" : "none";
+  if (!g) return;
+  $("#gpushown").textContent = g.job;
+  $("#gpulayers").innerHTML = Object.entries(LAYERS).filter(([k]) => g.have[k]).map(([k, [c, label]]) =>
+    `<label class="vw-switch" style="display: block"><input type="checkbox" data-layer="${k}" ${g.layers[k] ? "checked" : ""}>
+     <span style="display: inline-block; width: 18px; height: 4px; background: ${c}; vertical-align: middle; margin-right: 6px"></span>${label}
+     ${g.points[k] ? `<span class="vw-hint">${g.points[k].toLocaleString()} pts</span>` : ""}</label>`).join("");
+  for (const i of $("#gpulayers").querySelectorAll("input[data-layer]")) {
+    i.onchange = () => gpuLayers({ [i.dataset.layer]: i.checked });
+  }
+  $("#gpurun_vis").checked = !g.hide_run;
+  const run = (S && S.run) || "", j = gpuJobs().find((x) => x.id === g.job);
+  const r = (j && j.result) || {};
+  $("#gpucmpstats").innerHTML = j && j.result ? `
+    <tr><td>error vs ground truth</td><td>${r.ate_before_cm != null ? `${fmt(r.ate_before_cm, 2)} → <b>${fmt(r.ate_after_cm, 2)}</b> cm` : "no ground truth"}</td></tr>
+    <tr><td>loops accepted</td><td>${r.accepted} of ${r.pairs} pairs${r.accepted_loops_wrong_gt_20cm != null ? ` (${r.accepted_loops_wrong_gt_20cm} off > 20 cm)` : ""}</td></tr>
+    <tr><td>keyframes</td><td>${r.keyframes}</td></tr>
+    <tr><td>time</td><td>maps ${fmt(r.t_maps_s, 0)} s · GPU ${fmt(r.t_gpu_search_s, 0)} s · graph ${fmt(r.t_graph_s, 1)} s</td></tr>` : "";
+}
+function gpuJobs() { return gpuJobsCache; }
+function gpuLayers(layers, extra = {}) {
+  const g = S && S.gpu;
+  if (!g) return;
+  vw.api("/api/gpu/show", { run: S.run, job: g.job, layers, ...extra }).then((r) => { if (r.gpu) { S.gpu = r.gpu; renderGpuCompare(); } }, err);
+}
+$("#gpurun_vis").onchange = (e) => gpuLayers({}, { hide_run: !e.target.checked });
+for (const b of document.querySelectorAll("#gpucmp button[data-preset]")) {
+  b.onclick = () => {
+    const p = b.dataset.preset, before = p !== "after", after = p !== "before";
+    gpuLayers({ map_in: before, traj_in: before, map_out: after, traj_out: after }, { hide_run: true });
+  };
+}
+$("#gpuhide").onclick = () => vw.api("/api/gpu/show", { on: false }).then(() => { if (S) S.gpu = null; renderGpuCompare(); refreshGpuJobs(); }, err);
 
 (async function init() {
   S = await vw.api("/api/state");

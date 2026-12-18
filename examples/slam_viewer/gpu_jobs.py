@@ -97,7 +97,7 @@ class GpuJobs:
         out_dir.mkdir(exist_ok=True)
         out = out_dir / f"{jid}.tum"
         cmd = ["nice", "-n", "10", self.python, "-I", str(self.script), str(scans), str(traj), str(out),
-               "--json", str(out_dir / f"{jid}.json")] + args + (["--gt", gt] if gt else [])
+               "--json", str(out_dir / f"{jid}.json"), "--compare", str(out_dir / f"{jid}.npz")] + args + (["--gt", gt] if gt else [])
         job = {"id": jid, "run": rid, "kind": "loop search", "status": "running", "started": time.time(), "options": o,
                "gt": bool(gt), "stage": "start", "progress": 0.0, "result": None, "error": None, "cmd": cmd}
         log = open(out_dir / f"{jid}.log", "w")
@@ -143,14 +143,24 @@ class GpuJobs:
                 pass
         self.jobs.sort(key=lambda j: j.get("started", 0), reverse=True)
 
-    @staticmethod
-    def _public(j: dict) -> dict:
-        return {k: j.get(k) for k in ("id", "run", "kind", "status", "stage", "progress", "options", "gt", "result",
-                                      "error", "started", "ended")}
+    def _public(self, j: dict) -> dict:
+        d = {k: j.get(k) for k in ("id", "run", "kind", "status", "stage", "progress", "options", "gt", "result",
+                                   "error", "started", "ended")}
+        d["compare"] = j.get("status") == "done" and (self.runs.runs_dir / j["run"] / "gpu" / f"{j['id']}.npz").exists()
+        return d
 
     def list(self, run: str | None = None) -> list[dict]:
         with self.lock:
             return [self._public(j) for j in self.jobs if not run or j["run"] == run]
+
+    def compare(self, run: str, jid: str) -> dict:
+        """The job's comparison: maps and trajectories before / after, accepted loops, the aligned ground truth."""
+        p = self.trajectory(run, jid).with_suffix(".npz")
+        if not p.exists():
+            raise ValueError("this job has no comparison data (run it again)")
+        import numpy as np
+        with np.load(p) as z:
+            return {k: z[k] for k in z.files}
 
     def trajectory(self, run: str, jid: str) -> Path:
         if not self.mod.NAME_RE.match(run) or not JOB_RE.match(jid):

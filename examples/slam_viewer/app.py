@@ -32,6 +32,16 @@ from loop_editor import Editor  # noqa: E402
 from viser_webui import ApiError, File, PerfMonitor, Views, WebUI  # noqa: E402
 
 HERE = Path(__file__).resolve().parent
+# a GPU job's comparison layers: name -> (array in the job's .npz, colour, kind, height, shown by default)
+GPU_LAYERS_DEFAULT = {
+    "map_in": ("map_in", (59, 130, 246), "cloud", 0.0, False),     # the run's own map (its trajectory)
+    "map_out": ("map_out", (234, 88, 12), "cloud", 0.02, True),    # the map at the refined trajectory
+    "traj_in": ("traj_in", (37, 99, 235), "path", 0.06, True),
+    "traj_out": ("traj_out", (234, 88, 12), "path", 0.08, True),
+    "gt": ("gt", (134, 239, 172), "band", 0.04, True),             # under the others, wider: both stay visible
+    "loops": ("loops_out", (147, 51, 234), "links", 0.09, False),
+}
+GPU_LAYERS = {k: v[:4] for k, v in GPU_LAYERS_DEFAULT.items()}
 KINDS = {"ok": ((22, 163, 74), "accepted"), "degen": ((8, 145, 178), "corridor match"), "held": ((217, 119, 6), "held (big)"),
          "big": ((220, 38, 38), "confirmed big"), "nb": ((156, 163, 175), "rejected: neighbourhood"),
          "degen_big": ((147, 51, 234), "corridor: too big")}
@@ -78,8 +88,9 @@ class Feed:
         self.sm_origin: dict[int, int] = {}  # submap -> its origin keyframe (the pose graph's node)
         self.sm_op: dict[int, tuple] = {}  # submap -> its origin pose when it was sent (until a pose list has it)
         self.overlay: dict = {"walls": None, "true_walls": None, "metrics": None,  # extracted walls (map frame)
-                              "gpu_traj": None, "gpu_job": None}  # a GPU job's refined trajectory (the run's frame)
+                              "gpu": None, "gpu_job": None}  # a GPU job's comparison (the run's frame)
         self.previewing = False  # a simulator environment shown alone (the run's map hidden)
+        self.gpu_hide_run = False  # a GPU job's comparison shown alone (the run's own map and trajectory hidden)
         self.sm_free: dict[int, np.ndarray] = {}  # submap -> its clear area (--free-space: cells seen through, 20 cm)
         self.start_params: dict = {}
         self.poses: list[tuple[float, float, float]] = []
@@ -336,7 +347,7 @@ class Feed:
                                                      axes_length=1.2, axes_radius=0.06)
             elif "robot" in self.handles:
                 self.handles.pop("robot").remove()
-            if self.previewing:
+            if self.previewing or getattr(self, "gpu_hide_run", False):
                 self._set_run_visible(False)
 
     def _draw_loops(self):
@@ -408,15 +419,30 @@ class Feed:
     def draw_overlay(self):
         sc = self.ui.scene
         with self.lock:
-            for k in ("walls", "walls_thick", "true_walls", "gpu_traj"):
+            for k in ("walls", "walls_thick", "true_walls") + tuple(f"gpu_{k}" for k in GPU_LAYERS):
                 if k in self.handles:
                     self.handles.pop(k).remove()
             o = self.overlay
-            if o.get("gpu_traj") is not None and len(o["gpu_traj"]) > 1:
-                P = o["gpu_traj"]
-                self.handles["gpu_traj"] = sc.add_line_segments(
-                    "/overlay/gpu_traj", points=np.stack([P[:-1], P[1:]], 1), colors=(234, 88, 12),
-                    thickness=self.display.get("traj_width", 3.0) + 1.0, thickness_units="screen")
+            g = o.get("gpu")
+            if g:
+                D, on, ps = g["data"], g["layers"], self.display.get("point_size", 0.06)
+                tw = self.display.get("traj_width", 3.0)
+                for k, (src, col, kind, z) in GPU_LAYERS.items():
+                    a = D.get(src)
+                    if not on.get(k) or a is None or len(a) == 0:
+                        continue
+                    if kind == "cloud":
+                        P = np.c_[a, np.full(len(a), z)].astype(np.float32)
+                        self.handles[f"gpu_{k}"] = sc.add_point_cloud(f"/overlay/gpu/{k}", points=P, colors=col, point_size=ps)
+                    elif kind in ("path", "band") and len(a) > 1:
+                        P = np.c_[a, np.full(len(a), z)].astype(np.float32)
+                        self.handles[f"gpu_{k}"] = sc.add_line_segments(f"/overlay/gpu/{k}", points=np.stack([P[:-1], P[1:]], 1),
+                                                                        colors=col, thickness=(tw + 6.0) if kind == "band" else tw,
+                                                                        thickness_units="screen")
+                    elif kind == "links":
+                        A = np.c_[a[:, :2], np.full(len(a), z)]; B = np.c_[a[:, 2:4], np.full(len(a), z)]
+                        self.handles[f"gpu_{k}"] = sc.add_line_segments(f"/overlay/gpu/{k}", points=np.stack([A, B], 1).astype(np.float32),
+                                                                        colors=col, thickness=1.0, thickness_units="screen")
             if o.get("true_walls") is not None and self.display.get("true_walls", True):
                 self.handles["true_walls"] = sc.add_line_segments("/overlay/true", points=o["true_walls"], colors=(22, 163, 74),
                                                                   thickness=7.0, thickness_units="screen")
@@ -429,20 +455,37 @@ class Feed:
                     self.handles["walls_thick"] = sc.add_line_segments("/overlay/walls_thick", points=W[T], colors=(220, 38, 38),
                                                                        thickness=3.0, thickness_units="screen")
 
-    def set_gpu_traj(self, path: Path | None, job: str | None = None):
-        """Show a GPU job's refined trajectory over the run (orange), or remove it (None)."""
-        P = None
-        if path is not None:
-            a = np.loadtxt(path, ndmin=2)
-            step = max(1, len(a) // 20000)
-            P = np.c_[a[::step, 1], a[::step, 2], np.full(len(a[::step]), 0.05)].astype(np.float32)
+    def set_gpu(self, data: dict | None, job: str | None = None, layers: dict | None = None, hide_run: bool | None = None):
+        """A GPU job's comparison over the run: maps and trajectories before (blue) and after (orange), the ground truth
+        aligned to the result (green), the accepted loops; data None removes it. layers: {name: on}; hide_run: the
+        run's own map and trajectory hidden, so the two maps can be compared alone."""
         with self.lock:
-            self.overlay["gpu_traj"], self.overlay["gpu_job"] = P, (job if P is not None else None)
+            if data is None:
+                self.overlay["gpu"], self.overlay["gpu_job"] = None, None
+                hide_run = False
+            else:
+                old = self.overlay.get("gpu")
+                on = dict(old["layers"]) if old and old.get("job") == job else {k: v[4] for k, v in GPU_LAYERS_DEFAULT.items()}
+                on.update({k: bool(v) for k, v in (layers or {}).items() if k in GPU_LAYERS})
+                self.overlay["gpu"] = {"data": data, "layers": on, "job": job}
+                self.overlay["gpu_job"] = job
+            if hide_run is not None:
+                self.gpu_hide_run = bool(hide_run)
+                self._set_run_visible(not self.gpu_hide_run and not self.previewing)
         self.draw_overlay()
+
+    def gpu_state(self):
+        g = self.overlay.get("gpu")
+        if not g:
+            return None
+        D = g["data"]
+        return {"job": g["job"], "layers": g["layers"], "hide_run": getattr(self, "gpu_hide_run", False),
+                "have": {k: bool(D.get(v[0]) is not None and len(D.get(v[0])) > 0) for k, v in GPU_LAYERS.items()},
+                "points": {k: int(len(D[v[0]])) for k, v in GPU_LAYERS.items() if v[2] == "cloud" and D.get(v[0]) is not None}}
 
     def _set_run_visible(self, v: bool):
         for k, h in list(self.handles.items()) + [(f"sm{i}", f) for i, f in self.frames.items()]:
-            if not k.startswith("env_"):
+            if not k.startswith(("env_", "gpu_", "walls", "true_walls")):
                 try:
                     h.visible = v
                 except Exception:  # noqa: BLE001  a removed handle
@@ -522,7 +565,7 @@ class Feed:
                     "prog": {k: e[k] for k in ("i", "t", "el", "x", "y", "th")} if e else None,
                     "stats": {k: v for k, v in self.stats.items() if k != "e"}, "submaps": len(self.sm),
                     "loops": len(self.loops), "sel": self.sel, "size": self.map_size(), "display": self.display,
-                    "gpu_job": self.overlay.get("gpu_job")}
+                    "gpu_job": self.overlay.get("gpu_job"), "gpu": self.gpu_state()}
 
 
     def params(self):
@@ -719,19 +762,34 @@ def main():
 
     @ui.post("/api/gpu/show")
     def gpu_show(b):
+        """Show a job's comparison (maps, trajectories, ground truth, loops) over its run; on: false removes it;
+        layers: {name: on} and hide_run change what is shown."""
         run, job = str(b.get("run", "")), str(b.get("job", ""))
         if not b.get("on", True):
-            feed.set_gpu_traj(None)
+            feed.set_gpu(None)
             return {"shown": None}
+        g = feed.overlay.get("gpu")
+        if g and g.get("job") == job and feed.run == run:  # only the layers / the run's visibility change
+            feed.set_gpu(g["data"], job, b.get("layers"), b.get("hide_run"))
+            return {"shown": job, "gpu": feed.gpu_state()}
         try:
-            p = gpu.trajectory(run, job)
-        except ValueError as e:
-            raise ApiError(str(e)) from None
+            data = gpu.compare(run, job)
+        except ValueError:
+            try:  # an older job: its trajectory only
+                a = np.loadtxt(gpu.trajectory(run, job), ndmin=2)
+                data = {"traj_out": a[:: max(1, len(a) // 20000), 1:3].astype(np.float32)}
+            except ValueError as e:
+                raise ApiError(str(e)) from None
         if feed.run != run:
-            feed.open(run, 0.0)  # the job's run, so the trajectory is drawn over its own map
+            feed.open(run, 0.0)  # the job's run, so the comparison is drawn over its own map
             time.sleep(0.3)
-        feed.set_gpu_traj(p, job)
-        return {"shown": job}
+        feed.set_gpu(data, job, b.get("layers"), b.get("hide_run"))
+        D = data
+        if D.get("map_out") is not None and len(D["map_out"]):
+            lo, hi = D["map_out"].min(0), D["map_out"].max(0)
+            cx, cy, span = (lo[0] + hi[0]) / 2, (lo[1] + hi[1]) / 2, max(hi[0] - lo[0], hi[1] - lo[1]) * 1.2
+            ui.set_camera((cx, cy - 0.01, span), (cx, cy, 0.0), up=(0, 1, 0))
+        return {"shown": job, "gpu": feed.gpu_state()}
 
     @ui.get("/api/gpu/download")
     def gpu_download(q):
