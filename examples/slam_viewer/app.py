@@ -449,11 +449,11 @@ class Feed:
             if o.get("walls") is not None and self.display.get("walls", True):
                 W, T = o["walls"], o["thick"]
                 if (~T).any():
-                    self.handles["walls"] = sc.add_line_segments("/overlay/walls", points=W[~T], colors=(17, 24, 39),
-                                                                 thickness=3.0, thickness_units="screen")
+                    self.handles["walls"] = sc.add_line_segments("/overlay/walls", points=W[~T], colors=(124, 58, 237),
+                                                                 thickness=4.0, thickness_units="screen")  # violet: not the map's grey
                 if T.any():  # thicker than 8 cm: a doubled wall
                     self.handles["walls_thick"] = sc.add_line_segments("/overlay/walls_thick", points=W[T], colors=(220, 38, 38),
-                                                                       thickness=3.0, thickness_units="screen")
+                                                                       thickness=4.0, thickness_units="screen")
 
     def set_gpu(self, data: dict | None, job: str | None = None, layers: dict | None = None, hide_run: bool | None = None):
         """A GPU job's comparison over the run: maps and trajectories before (blue) and after (orange), the ground truth
