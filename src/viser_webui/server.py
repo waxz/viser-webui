@@ -318,6 +318,11 @@ class _Handler(BaseHTTPRequestHandler):
             return self._json({"error": str(e)}, e.status)
         except (ValueError, KeyError, TypeError, OSError, RuntimeError) as e:
             return self._json({"error": f"{type(e).__name__}: {e}"}, 400)
+        except Exception as e:  # noqa: BLE001  a bug in a handler: an error reply, not a dropped connection
+            import traceback
+
+            traceback.print_exc()
+            return self._json({"error": f"internal error: {type(e).__name__}: {e}"}, 500)
         if isinstance(out, File):
             name = "".join(ch for ch in out.filename if ch.isalnum() or ch in "._-") or "download"
             return self._send(200, out.path.read_bytes(), out.ctype, {"Content-Disposition": f'attachment; filename="{name}"'})

@@ -62,7 +62,8 @@ class Feed:
         self.ui, self.runs, self.perfmon = ui, runs, perf
         self.lock = threading.RLock()
         self.display = {"point_size": 0.06, "colour": "uniform", "map_rgb": (60, 60, 60), "traj_width": 3.0,
-                        "show": {k: k not in ("ok", "degen") for k in KINDS}, "scan": True, "free": True}
+                        "show": {k: k not in ("ok", "degen") for k in KINDS}, "scan": True, "free": True,
+                        "walls": True, "true_walls": True}
         self.thread: threading.Thread | None = None
         self.stop_flag = threading.Event()
         self.reset(None, 0)
@@ -75,6 +76,8 @@ class Feed:
         self.sm: dict[int, np.ndarray] = {}
         self.sm_origin: dict[int, int] = {}  # submap -> its origin keyframe (the pose graph's node)
         self.sm_op: dict[int, tuple] = {}  # submap -> its origin pose when it was sent (until a pose list has it)
+        self.overlay: dict = {"walls": None, "true_walls": None, "metrics": None}  # extracted walls (map frame)
+        self.previewing = False  # a simulator environment shown alone (the run's map hidden)
         self.sm_free: dict[int, np.ndarray] = {}  # submap -> its clear area (--free-space: cells seen through, 20 cm)
         self.start_params: dict = {}
         self.poses: list[tuple[float, float, float]] = []
@@ -256,7 +259,7 @@ class Feed:
 
     # ---- the scene -----------------------------------------------------------------------------------------------
     def _clear_scene(self):
-        for name in ("/map", "/traj", "/loops", "/scan", "/robot", "/sel"):
+        for name in ("/map", "/traj", "/loops", "/scan", "/robot", "/sel", "/overlay", "/env"):
             try:
                 self.ui.scene.add_frame(name, show_axes=False).remove()
             except Exception:  # noqa: BLE001
@@ -331,6 +334,8 @@ class Feed:
                                                      axes_length=1.2, axes_radius=0.06)
             elif "robot" in self.handles:
                 self.handles.pop("robot").remove()
+            if self.previewing:
+                self._set_run_visible(False)
 
     def _draw_loops(self):
         sc = self.ui.scene
@@ -360,6 +365,88 @@ class Feed:
             self.handles["sel"] = sc.add_line_segments("/sel/line", points=np.stack([p, q], 1), colors=rgb, thickness=6.0, thickness_units="screen")
             self.handles["sel_p"] = sc.add_point_cloud("/sel/p", points=p, colors=rgb, point_size=1.0, point_shape="sparkle")
             self.handles["sel_q"] = sc.add_point_cloud("/sel/q", points=q, colors=rgb, point_size=0.7, point_shape="circle")
+
+    # ---- overlays: extracted walls, the true floor plan, a simulator environment preview -------------------------
+    def set_walls(self, w: dict):
+        """walls.json of the shown run: segments in the world frame (a simulation) with world_from_map, drawn in the
+        map frame over the SLAM map; the true walls with them"""
+        tx, ty, th = w.get("world_from_map", [0, 0, 0])
+        c, s = math.cos(th), math.sin(th)
+
+        def to_map(x, y):  # the inverse of world_from_map
+            dx, dy = x - tx, y - ty
+            return c * dx + s * dy, -s * dx + c * dy
+
+        def segs(L):
+            out = []
+            for a in L:
+                x0, y0 = to_map(a[0], a[1])
+                x1, y1 = to_map(a[2], a[3])
+                out.append([[x0, y0, 0.03], [x1, y1, 0.03]])
+            return np.asarray(out, np.float32) if out else None
+
+        with self.lock:
+            self.overlay = {"walls": segs([[*q["p0"], *q["p1"]] for q in w.get("segments", [])]),
+                            "thick": np.array([q["thickness"] > 0.08 for q in w.get("segments", [])], bool),
+                            "true_walls": segs(w.get("true_walls", [])), "metrics": w.get("metrics")}
+        self.draw_overlay()
+
+    def draw_overlay(self):
+        sc = self.ui.scene
+        with self.lock:
+            for k in ("walls", "walls_thick", "true_walls"):
+                if k in self.handles:
+                    self.handles.pop(k).remove()
+            o = self.overlay
+            if o.get("true_walls") is not None and self.display.get("true_walls", True):
+                self.handles["true_walls"] = sc.add_line_segments("/overlay/true", points=o["true_walls"], colors=(22, 163, 74),
+                                                                  thickness=7.0, thickness_units="screen")
+            if o.get("walls") is not None and self.display.get("walls", True):
+                W, T = o["walls"], o["thick"]
+                if (~T).any():
+                    self.handles["walls"] = sc.add_line_segments("/overlay/walls", points=W[~T], colors=(17, 24, 39),
+                                                                 thickness=3.0, thickness_units="screen")
+                if T.any():  # thicker than 8 cm: a doubled wall
+                    self.handles["walls_thick"] = sc.add_line_segments("/overlay/walls_thick", points=W[T], colors=(220, 38, 38),
+                                                                       thickness=3.0, thickness_units="screen")
+
+    def _set_run_visible(self, v: bool):
+        for k, h in list(self.handles.items()) + [(f"sm{i}", f) for i, f in self.frames.items()]:
+            if not k.startswith("env_"):
+                try:
+                    h.visible = v
+                except Exception:  # noqa: BLE001  a removed handle
+                    pass
+
+    def preview_env(self, env: dict | None):
+        """A simulator environment in the world frame, shown alone: walls, obstacles, the route (None: back to the
+        run's map)"""
+        sc = self.ui.scene
+        with self.lock:
+            for k in ("env_walls", "env_obst", "env_route", "env_start"):
+                if k in self.handles:
+                    self.handles.pop(k).remove()
+            self.previewing = bool(env)
+            self._set_run_visible(not self.previewing)
+            if not env:
+                return
+
+            def segs(L, z):
+                return np.asarray([[[a[0], a[1], z], [a[2], a[3], z]] for a in L], np.float32)
+
+            if env.get("walls"):
+                self.handles["env_walls"] = sc.add_line_segments("/env/walls", points=segs(env["walls"], 0.02), colors=(37, 99, 235),
+                                                                 thickness=4.0, thickness_units="screen")
+            if env.get("obstacles"):
+                self.handles["env_obst"] = sc.add_line_segments("/env/obst", points=segs(env["obstacles"], 0.02),
+                                                                colors=(147, 51, 234), thickness=3.0, thickness_units="screen")
+            r = env.get("route") or []
+            if len(r) > 1:
+                rs = [[*r[i], *r[i + 1]] for i in range(len(r) - 1)]
+                self.handles["env_route"] = sc.add_line_segments("/env/route", points=segs(rs, 0.04), colors=(22, 163, 74),
+                                                                 thickness=2.0, thickness_units="screen")
+                self.handles["env_start"] = sc.add_point_cloud("/env/start", points=np.array([[r[0][0], r[0][1], 0.05]], np.float32),
+                                                               colors=(22, 163, 74), point_size=0.6, point_shape="sparkle")
 
     # ---- for the panel -------------------------------------------------------------------------------------------
     def world_points(self, stride=7) -> np.ndarray:
@@ -506,7 +593,7 @@ def main():
 
     @ui.get("/api/datasets")
     def datasets(_q):
-        return [{k: d[k] for k in ("name", "relations", "gt")} for d in mod.datasets(runs.extra)]
+        return [{k: d.get(k) for k in ("name", "kind", "relations", "gt", "meta")} for d in mod.datasets(runs.extra)]
 
     @ui.get("/api/runs")
     def list_runs(_q):
@@ -519,6 +606,68 @@ def main():
     @ui.get("/api/backends")
     def backends(_q):
         return runs.backends()
+
+    # ---- sources: logs and simulations (SLAM runs on them), records (replayed) ----------------------------------
+    @ui.get("/api/sources")
+    def sources(_q):
+        ds = mod.datasets(runs.extra)
+        return {"logs": [{"name": d["name"], "relations": bool(d.get("relations")), "gt": bool(d.get("gt"))} for d in ds if d.get("kind") == "log"],
+                "sims": [{"name": d["name"], "meta": d.get("meta") or {}, "gt": bool(d.get("gt"))} for d in ds if d.get("kind") == "sim"],
+                "records": list_records(None)}
+
+    # ---- the simulator --------------------------------------------------------------------------------------------
+    def wrap(fn):
+        def f(arg):
+            try:
+                return fn(arg)
+            except (ValueError, RuntimeError) as e:
+                raise ApiError(str(e)) from None
+        return f
+
+    ui.get("/api/sim/envs")(wrap(lambda q: runs.sim_envs()))
+    ui.get("/api/sim/env")(wrap(lambda q: runs.sim_env(str(q.get("name", "")))))
+    ui.post("/api/sim/env")(wrap(lambda b: runs.save_env(b)))
+    ui.get("/api/sim/defaults")(wrap(lambda q: runs.sim_defaults()))
+    ui.post("/api/sim/generate")(wrap(lambda b: runs.sim_generate(b)))
+    ui.get("/api/sim/jobs")(wrap(lambda q: runs.sim_jobs()))
+
+    @ui.post("/api/sim/preview")
+    def sim_preview(b):
+        try:
+            env = runs.sim_env(str(b.get("name", ""))) if b.get("name") else (b.get("env") or None)
+        except ValueError as e:
+            raise ApiError(str(e)) from None
+        feed.preview_env(env)
+        if env and env.get("walls"):
+            W = np.asarray(env["walls"], float).reshape(-1, 4)
+            x0, x1 = min(W[:, 0].min(), W[:, 2].min()), max(W[:, 0].max(), W[:, 2].max())
+            y0, y1 = min(W[:, 1].min(), W[:, 3].min()), max(W[:, 1].max(), W[:, 3].max())
+            cx, cy, span = (x0 + x1) / 2, (y0 + y1) / 2, max(x1 - x0, y1 - y0) * 1.3
+            ui.set_camera((cx, cy - 0.01, span), (cx, cy, 0.0), up=(0, 1, 0))
+        return {}
+
+    # ---- walls (stage B) of the shown run -------------------------------------------------------------------------
+    @ui.post("/api/walls")
+    def walls(b):
+        if not feed.run or feed.run.startswith("record:"):
+            raise ApiError("show a run first (walls are extracted from a run's trajectory)")
+        try:
+            w = runs.walls(feed.run, bool(b.get("snap")))
+        except (ValueError, RuntimeError) as e:
+            raise ApiError(str(e)) from None
+        feed.set_walls(w)
+        return {"metrics": w.get("metrics"), "directions_deg": w.get("directions_deg"), "segments": len(w.get("segments", [])),
+                "frame": w.get("frame")}
+
+    @ui.get("/api/walls/download")
+    def walls_download(q):
+        kind = str(q.get("kind", "dxf"))
+        if kind not in ("dxf", "svg", "json") or not feed.run or feed.run.startswith("record:"):
+            raise ApiError("kind: dxf, svg or json, of the shown run")
+        p = runs.runs_dir / feed.run / "walls" / f"walls.{kind}"
+        if not p.exists():
+            raise ApiError("extract the walls first")
+        return File(p, f"{feed.run}-walls.{kind}", {"dxf": "application/dxf", "svg": "image/svg+xml", "json": "application/json"}[kind])
 
     @ui.get("/api/state")
     def state(_q):
@@ -677,8 +826,12 @@ def main():
                 d["scan"] = bool(b["scan"])
             if "free" in b:
                 d["free"] = bool(b["free"])
+            for k in ("walls", "true_walls"):
+                if k in b:
+                    d[k] = bool(b[k])
             feed.dirty_sm.update(feed.sm.keys())
         feed._draw()
+        feed.draw_overlay()
         return {}
 
     def pump():  # the panel's state, twice a second; the loop list when it changes

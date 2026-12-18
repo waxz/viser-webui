@@ -47,6 +47,7 @@ body.vw-dragging iframe { pointer-events: none; }  /* the iframe would swallow t
 .vw-btn { border: 1px solid var(--vw-line); background: #fff; border-radius: 6px; padding: 3px 9px; cursor: pointer; }
 .vw-btn:hover:not(:disabled) { border-color: #c9c9cf; background: var(--vw-soft); }
 .vw-btn.primary { background: var(--vw-accent); border-color: var(--vw-accent); color: #fff; font-weight: 600; }
+.vw-btn.primary:hover:not(:disabled) { background: var(--vw-accent); border-color: var(--vw-accent); filter: brightness(1.1); }
 .vw-btn.danger:not(:disabled) { border-color: #dc2626; color: var(--vw-bad); font-weight: 600; }
 .vw-btn.ghost { border-color: transparent; background: none; }
 .vw-btn.small { padding: 1px 7px; font-size: 12px; }

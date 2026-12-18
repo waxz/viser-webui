@@ -16,16 +16,7 @@ async function refreshRuns() {
   sel.innerHTML = runs.map((r) => `<option value="${r.id}">${r.status === "running" ? "● " : ""}${r.framework === "cartographer" ? "[carto] " : ""}${r.matcher && r.matcher !== "ct" ? "[" + r.matcher + "] " : ""}${r.id}</option>`).join("") +
     (cur && cur.startsWith("record:") ? `<option value="${cur}">${cur}</option>` : "");
   if (cur) sel.value = cur;
-  // the replay tab: runs and records
-  const src = $("#rpsrc"), keep = src.value;
-  src.innerHTML = `<optgroup label="runs">${runs.filter((r) => r.status !== "running").map((r) => `<option value="run:${r.id}">${r.id}</option>`).join("")}</optgroup>` +
-    `<optgroup label="records">${records.map((r) => `<option value="rec:${r.name}">${r.name}</option>`).join("")}</optgroup>`;
-  if (keep) src.value = keep; else if (cur && !cur.startsWith("record:")) src.value = "run:" + cur;
-  $("#rectab tbody").innerHTML = records.map((r) => `<tr><td class="l" style="white-space: nowrap"><button class="vw-btn small" data-rp="${r.name}" title="replay">&#9654;</button> ` +
-    `<a class="vw-btn small" href="/api/record/download?name=${encodeURIComponent(r.name)}" download title="download">&#8681;</a></td>` +
-    `<td class="l" style="white-space: normal">${r.name.replace(".rec.jsonl.gz", "")}<div class="vw-hint">${r.created} · ${(r.bytes / 1e6).toFixed(1)} MB</div></td></tr>`).join("") ||
-    `<tr><td class="l vw-hint" colspan="3">no records yet: export a finished run</td></tr>`;
-  for (const b of $("#rectab").querySelectorAll("[data-rp]")) b.onclick = () => replay("rec:" + b.dataset.rp);
+  if (vw.seg($("#srckind")) === "rec") fillSources();
   controls();
 }
 function controls() {
@@ -33,6 +24,7 @@ function controls() {
   const replaying = S && S.replay > 0 && !S.ended;
   $("#stopbtn").disabled = !(live && !cur.external);
   $("#rppause").disabled = $("#rpstop").disabled = !replaying;
+  $("#startbtn").disabled = vw.seg($("#srckind")) === "rec";
   $("#rppause").innerHTML = S && S.paused ? "&#9654; Resume" : "&#10074;&#10074; Pause";
   const st = $("#status");
   st.className = "vw-pill " + (replaying ? "info" : live ? "ok" : cur && cur.status === "failed" ? "bad" : "");
@@ -47,7 +39,7 @@ $("#startbtn").onclick = async () => {
   const fw = vw.seg($("#fw"));
   const flags = [...$("#flags").querySelectorAll("input:checked")].map((i) => i.value);
   try {
-    await vw.api("/api/start", { dataset: $("#ds").value, framework: fw, flags: fw === "ours" ? flags : [], params: {},
+    await vw.api("/api/start", { dataset: $("#srcsel").value, framework: fw, flags: fw === "ours" ? flags : [], params: {},
                                  matcher: $("#matcher").value, solver: $("#solver").value,
                                  detectors: [...$("#detectors").querySelectorAll("input:checked")].map((i) => i.value),
                                  label: $("#label").value || "run", segments: $("#segments").value.trim(),
@@ -83,12 +75,41 @@ async function loadBackends() {
 }
 loadBackends().catch(err);
 
+// ---- sources: a log or a simulation (SLAM runs on it), a record (its events replay) --------------------------------
+let SRC = { logs: [], sims: [], records: [] };
+async function loadSources() { SRC = await vw.api("/api/sources"); records = SRC.records; fillSources(); }
+function fillSources() {
+  const kind = vw.seg($("#srckind")), sel = $("#srcsel"), keep = sel.dataset[kind] || sel.value;
+  if (kind === "log") sel.innerHTML = SRC.logs.map((d) => `<option value="${d.name}">${d.name}</option>`).join("");
+  else if (kind === "sim") sel.innerHTML = SRC.sims.map((d) => `<option value="${d.name}">${d.name.replace(/^sim:/, "")}</option>`).join("") ||
+    `<option value="" disabled>none yet: generate one in the Simulator tab</option>`;
+  else sel.innerHTML = `<optgroup label="runs">${runs.filter((r) => r.status !== "running").map((r) => `<option value="run:${r.id}">${r.id}</option>`).join("")}</optgroup>` +
+    `<optgroup label="exported records">${(SRC.records || []).map((r) => `<option value="rec:${r.name}">${r.name.replace(".rec.jsonl.gz", "")}</option>`).join("")}</optgroup>`;
+  if (keep && [...sel.options].some((o) => o.value === keep)) sel.value = keep;
+  $("#slamcard").style.display = kind === "rec" ? "none" : "";
+  $("#replaycard").style.display = kind === "rec" ? "" : "none";
+  aboutSource();
+  controls();
+}
+function aboutSource() {
+  const kind = vw.seg($("#srckind")), v = $("#srcsel").value;
+  $("#srcsel").dataset[kind] = v;
+  let t = "";
+  if (kind === "log") { const d = SRC.logs.find((x) => x.name === v); t = d ? (d.relations ? "scored on its relations (Kümmerle et al.)" : d.gt ? "scored on its ground truth" : "no reference") : ""; }
+  else if (kind === "sim") { const d = SRC.sims.find((x) => x.name === v), m = d && d.meta;
+    t = m && m.env ? `environment ${m.env} · ${m.scans} scans · ${m.path_m} m in ${m.duration_s} s · ground truth and true walls` : d ? "ground truth" : ""; }
+  else { const r = (SRC.records || []).find((x) => "rec:" + x.name === v); t = r ? `exported ${r.created} · ${(r.bytes / 1e6).toFixed(1)} MB` : v ? "a finished run's events" : ""; }
+  $("#srcabout").textContent = t;
+}
+$("#srckind").addEventListener("change", fillSources);
+$("#srcsel").onchange = aboutSource;
+
 // ---- replay ------------------------------------------------------------------------------------------------------
 function replay(src) {
   const speed = Number($("#rpspeed").value), [kind, name] = [src.slice(0, 3), src.slice(4)];
   return vw.api("/api/replay", kind === "rec" ? { record: name, speed } : { run: name, speed }).then(refreshRuns, err);
 }
-$("#rpplay").onclick = () => $("#rpsrc").value && replay($("#rpsrc").value);
+$("#rpplay").onclick = () => $("#srcsel").value && replay($("#srcsel").value);
 $("#rppause").onclick = () => vw.api("/api/replay/pause", { on: !(S && S.paused) }).catch(err);
 $("#rpstop").onclick = () => vw.api("/api/replay/stop", {}).catch(err);
 $("#rpspeed").onchange = () => { if (S && S.replay > 0 && !S.ended) vw.api("/api/replay/speed", { speed: Number($("#rpspeed").value) }).catch(err); };
@@ -96,7 +117,7 @@ $("#rpexport").onclick = async () => {
   try {
     const r = await vw.api("/api/record/export", { run: S && S.run });
     $("#rpexported").textContent = `${r.name} · ${(r.bytes / 1e6).toFixed(1)} MB`;
-    refreshRuns();
+    loadSources();
   } catch (e) { err(e); }
 };
 
@@ -190,6 +211,90 @@ $("#psize").onchange = (e) => vw.api("/api/display", { point_size: Number(e.targ
 $("#twidth").onchange = (e) => vw.api("/api/display", { traj_width: Number(e.target.value) }).catch(err);
 $("#showscan").onchange = (e) => vw.api("/api/display", { scan: e.target.checked }).catch(err);
 $("#showfree").onchange = (e) => vw.api("/api/display", { free: e.target.checked }).catch(err);
+const WALL_ROWS = [["segments", "segments"], ["length_m", "length (m)"], ["coverage_pct", "true walls found (%)"],
+  ["precision_pct", "on true walls (%)"], ["on_clutter_pct", "on obstacles (%)"], ["spurious_pct", "on nothing (%)"],
+  ["offset_cm_mean", "offset from the true wall (cm)"], ["angle_err_deg_mean", "angle error (°)"],
+  ["thickness_median_cm", "wall thickness, median (cm)"], ["thick_over_8cm_pct", "doubled (> 8 cm thick, % of length)"],
+  ["axis_aligned_pct", "on the dominant axes (%)"]];
+$("#wallsbtn").onclick = async () => {
+  $("#wallmetrics").innerHTML = `<tr><td class="vw-hint">extracting…</td></tr>`;
+  try {
+    const r = await vw.api("/api/walls", { snap: $("#wallsnap").checked }), m = r.metrics || {};
+    $("#wallmetrics").innerHTML = WALL_ROWS.filter(([k]) => m[k] !== undefined && m[k] !== null).map(([k, lab]) => `<tr><td>${lab}</td><td>${m[k]}</td></tr>`).join("") +
+      `<tr><td>dominant directions (°)</td><td>${(r.directions_deg || []).join(", ")}</td></tr>`;
+  } catch (e) { $("#wallmetrics").innerHTML = `<tr><td class="vw-hint">${e.message}</td></tr>`; }
+};
+$("#showwalls").onchange = (e) => vw.api("/api/display", { walls: e.target.checked }).catch(err);
+$("#showtrue").onchange = (e) => vw.api("/api/display", { true_walls: e.target.checked }).catch(err);
+
+// ---- simulator ---------------------------------------------------------------------------------------------------
+const SIM_FIELDS = {
+  lidar: [["fov_deg", "field of view (°)"], ["beams", "beams"], ["range", "range (m)"], ["sigma", "range noise σ (m)"], ["rate_hz", "scan rate (Hz)"],
+    ["sweep", "sweep time (× period)"], ["dropout", "lost beams (fraction)"], ["outlier", "random returns (fraction)"]],
+  robot: [["speed", "speed (m/s)"], ["turn_rate_deg", "turn rate (°/s)"], ["start_heading_deg", "start heading (°, empty: to the route)"]],
+  odom: [["sigma_trans", "σ translation (m/√m)"], ["sigma_rot", "σ heading per turn (rad/√rad)"], ["sigma_rot_per_m", "σ heading per distance (rad/√m)"],
+    ["scale_error", "scale error"], ["gyro_bias_deg_s", "heading bias (°/s)"], ["jitter_ms", "timing jitter (ms)"], ["freeze_prob", "freeze probability (per scan)"]],
+};
+let ENVS = [], UPLOADED = null;
+async function loadSim() {
+  const [envs, def] = await Promise.all([vw.api("/api/sim/envs"), vw.api("/api/sim/defaults")]);
+  ENVS = envs;
+  const keep = $("#simenv").value;
+  $("#simenv").innerHTML = envs.map((e) => `<option value="${e.name}">${e.name}${e.saved ? " (saved)" : ""}</option>`).join("");
+  if (keep && envs.some((e) => e.name === keep)) $("#simenv").value = keep;
+  aboutEnv();
+  for (const [sec, rows] of Object.entries(SIM_FIELDS)) {
+    const tb = $("#sim" + sec);
+    if (tb.dataset.built) continue;
+    tb.innerHTML = rows.map(([k, lab]) => `<tr><td>${lab}</td><td><input type="number" step="any" data-sec="${sec}" data-k="${k}" value="${def[sec][k] ?? ""}" style="width: 90px"></td></tr>`).join("");
+    tb.dataset.built = 1;
+  }
+}
+function aboutEnv() {
+  const e = ENVS.find((x) => x.name === $("#simenv").value);
+  $("#simenvabout").textContent = e ? `${e.about || ""} · ${e.walls} walls, ${e.obstacles} obstacle edges, ${e.route} route points` + (e.size ? ` · ${e.size[0]} × ${e.size[1]} m` : "") : "";
+}
+$("#simenv").onchange = () => { aboutEnv(); vw.api("/api/sim/preview", { name: $("#simenv").value }).catch(err); };
+$("#simprev").onclick = () => vw.api("/api/sim/preview", { name: $("#simenv").value }).catch(err);
+$("#simclear").onclick = () => vw.api("/api/sim/preview", {}).catch(err);
+$("#simupload").onchange = async (ev) => {
+  const f = ev.target.files[0];
+  if (!f) return;
+  try {
+    UPLOADED = JSON.parse(await f.text());
+    $("#simsavename").value = (UPLOADED.name || f.name.replace(/\.json$/, "")).replace(/[^A-Za-z0-9_.-]/g, "_");
+    await vw.api("/api/sim/preview", { env: UPLOADED });
+  } catch (e) { UPLOADED = null; err(e); }
+};
+$("#simsave").onclick = async () => {
+  if (!UPLOADED) return err("choose a JSON file first");
+  try {
+    const r = await vw.api("/api/sim/env", { name: $("#simsavename").value, env: UPLOADED });
+    await loadSim(); $("#simenv").value = r.name; aboutEnv();
+  } catch (e) { err(e); }
+};
+let simPoll = null;
+async function refreshJobs() {
+  const jobs = await vw.api("/api/sim/jobs");
+  $("#simjobs tbody").innerHTML = jobs.map((j) => `<tr><td class="l">${j.name}<div class="vw-hint">${j.env} · ${j.status}` +
+    (j.status === "done" && j.meta.scans ? ` · ${j.meta.scans} scans, ${j.meta.path_m} m` : j.status === "running" ? ` · ${j.seconds} s` : "") +
+    (j.error ? ` · ${j.error.slice(-120)}` : "") + `</div></td><td>` +
+    (j.status === "done" ? `<button class="vw-btn small" data-use="${j.dataset}">Run SLAM on it</button>` : "") + `</td></tr>`).join("");
+  for (const b of $("#simjobs").querySelectorAll("[data-use]")) b.onclick = async () => {
+    await loadSources(); vw.seg($("#srckind"), "sim"); fillSources(); $("#srcsel").value = b.dataset.use; aboutSource(); vw.tab("run");
+  };
+  if (jobs.some((j) => j.status === "running")) { if (!simPoll) simPoll = setInterval(refreshJobs, 2000); }
+  else if (simPoll) { clearInterval(simPoll); simPoll = null; loadSources(); }
+}
+$("#simgen").onclick = async () => {
+  const cfg = { lidar: {}, robot: {}, odom: {}, seed: $("#simseed").value, laps: $("#simlaps").value };
+  for (const i of document.querySelectorAll("#tab-sim input[data-sec]")) cfg[i.dataset.sec][i.dataset.k] = i.value === "" ? null : Number(i.value);
+  try {
+    const r = await vw.api("/api/sim/generate", { env: $("#simenv").value, name: $("#simname").value || $("#simenv").value, config: cfg });
+    $("#simgenmsg").textContent = `generating ${r.name}…`;
+    refreshJobs();
+  } catch (e) { err(e); }
+};
 $("#scorebtn").onclick = async () => {
   try {
     const s = await vw.api("/api/score"), r = s.relations, gt = s.ground_truth;
@@ -204,10 +309,11 @@ vw.perfBadge($("#perfbadge"));
 vw.perfPanel($("#perfpanel"));
 
 (async function init() {
-  const ds = await vw.api("/api/datasets");
-  $("#ds").innerHTML = ds.map((d) => `<option>${d.name}</option>`).join("");
   S = await vw.api("/api/state");
   await refreshRuns();
+  await loadSources().catch(err);
+  loadSim().catch(err);
+  refreshJobs().catch(() => {});
   setInterval(refreshRuns, 5000);
   try { renderEditor(await vw.api("/api/edit/status")); } catch { /* none */ }
   loadEvents();

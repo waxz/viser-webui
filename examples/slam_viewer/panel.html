@@ -7,8 +7,8 @@
   <span id="perfbadge" title="cycle time / budget"></span>
 </div>
 <nav class="vw-tabs">
-  <button data-tab="run">Run</button>
-  <button data-tab="replay" title="play back a run or an exported record (no SLAM runs)">Replay</button>
+  <button data-tab="run" title="a source (a log, a simulation, a record) and what runs on it">Run</button>
+  <button data-tab="sim" title="environments, sensor and odometry: generate a simulated source">Simulator</button>
   <button data-tab="perf" title="cycle time, real-time budget, lag and speed">Performance</button>
   <button data-tab="loops" title="every loop event; the interactive editor (accept, reject, pair, manual loops)">Loop closure <span class="vw-count" id="nloops">0</span></button>
   <button data-tab="map">Map</button>
@@ -19,10 +19,28 @@
     <div class="vw-bar"><div id="pbar"></div></div>
     <div class="vw-hint" id="ptext" style="margin-top: 4px">–</div>
     <div class="vw-row"><button class="vw-btn small" id="scorebtn">Score</button><span id="score" class="vw-hint"></span></div>
+    <div class="vw-row"><button class="vw-btn small" id="rpexport" title="the shown run: its events, meta and pose graph in one gzip file (a record source)">Export as record</button>
+      <span class="vw-hint" id="rpexported"></span></div>
   </div>
-  <div class="vw-card"><h3>SLAM run</h3>
-    <div class="vw-row"><span class="vw-seg" id="fw"><button data-v="ours" class="on">ours</button><button data-v="cartographer">Cartographer</button></span></div>
-    <div class="vw-row"><select id="ds"></select><input id="label" placeholder="label" size="10"></div>
+  <div class="vw-card"><h3>Source <span class="vw-right vw-hint">logs and simulations run SLAM; records replay</span></h3>
+    <div class="vw-row"><span class="vw-seg" id="srckind"><button data-v="log" class="on" title="recorded sensor data (CARMEN logs, Stata)">log</button>
+      <button data-v="sim" title="generated in the Simulator tab: a ground truth and the true walls">simulation</button>
+      <button data-v="rec" title="a run's events (a finished run or an exported record): replayed, no SLAM">record</button></span></div>
+    <div class="vw-row"><select id="srcsel" style="max-width: 100%"></select></div>
+    <div class="vw-hint" id="srcabout"></div>
+  </div>
+  <div class="vw-card" id="replaycard" style="display: none"><h3>Replay <span class="vw-right vw-hint">recorded events, paced</span></h3>
+    <div class="vw-row">speed <select id="rpspeed"><option value="1">1&times;</option><option value="2">2&times;</option><option value="5">5&times;</option>
+      <option value="10">10&times;</option><option value="20" selected>20&times;</option><option value="60">60&times;</option>
+      <option value="200">200&times;</option><option value="1000">1000&times;</option></select>
+      <button class="vw-btn primary" id="rpplay">&#9654; Play</button><button class="vw-btn" id="rppause">&#10074;&#10074; Pause</button>
+      <button class="vw-btn danger" id="rpstop">&#9632; Stop</button></div>
+    <div class="vw-bar"><div id="rpbar"></div></div>
+    <div class="vw-hint" id="rptext" style="margin-top: 4px">–</div>
+  </div>
+  <div class="vw-card" id="slamcard"><h3>SLAM run</h3>
+    <div class="vw-row"><span class="vw-seg" id="fw"><button data-v="ours" class="on">ours</button><button data-v="cartographer">Cartographer</button></span>
+      <input id="label" placeholder="label" size="10"></div>
     <div class="vw-grid2" id="flags">
       <label class="vw-switch"><input type="checkbox" value="--lc-adaptive" checked> adaptive search</label>
       <label class="vw-switch"><input type="checkbox" value="--fe-fix" checked> front-end fixes</label>
@@ -56,21 +74,24 @@
   <div class="vw-card"><h3>Counters</h3><table class="vw-kv" id="stats"></table></div>
 </section>
 
-<section class="vw-pane" id="tab-replay">
-  <div class="vw-card"><h3>Replay <span class="vw-right vw-hint">recorded events, paced; no SLAM runs</span></h3>
-    <div class="vw-row"><select id="rpsrc" style="max-width: 100%"></select></div>
-    <div class="vw-row">speed <select id="rpspeed"><option value="1">1&times;</option><option value="2">2&times;</option><option value="5">5&times;</option>
-      <option value="10">10&times;</option><option value="20" selected>20&times;</option><option value="60">60&times;</option>
-      <option value="200">200&times;</option><option value="1000">1000&times;</option></select>
-      <button class="vw-btn primary" id="rpplay">&#9654; Play</button><button class="vw-btn" id="rppause">&#10074;&#10074; Pause</button>
-      <button class="vw-btn danger" id="rpstop">&#9632; Stop</button></div>
-    <div class="vw-bar"><div id="rpbar"></div></div>
-    <div class="vw-hint" id="rptext" style="margin-top: 4px">–</div>
+<section class="vw-pane" id="tab-sim">
+  <div class="vw-card"><h3>Environment <span class="vw-right vw-hint">walls, obstacles, the robot's route</span></h3>
+    <div class="vw-row"><select id="simenv" style="max-width: 60%"></select>
+      <button class="vw-btn small" id="simprev" title="draw it in the 3D view (world frame)">Preview</button>
+      <button class="vw-btn small ghost" id="simclear" title="remove the preview">Clear</button></div>
+    <div class="vw-hint" id="simenvabout"></div>
+    <div class="vw-row" title='a JSON file: {"walls": [[x0,y0,x1,y1], ...], "obstacles": [...], "route": [[x,y], ...], "about": "...", "laps": 1}'>
+      <input type="file" id="simupload" accept=".json,application/json"><button class="vw-btn small" id="simsave">Save as</button>
+      <input id="simsavename" placeholder="name" size="10"></div>
   </div>
-  <div class="vw-card"><h3>Records <span class="vw-right vw-hint">a run as one file, for replay elsewhere</span></h3>
-    <div class="vw-row"><button class="vw-btn small" id="rpexport" title="the shown run: its events, meta and pose graph in one gzip file">Export the shown run</button>
-      <span class="vw-hint" id="rpexported"></span></div>
-    <div class="vw-scroll" style="max-height: 200px"><table class="vw-table" id="rectab"><thead><tr><th class="l"></th><th class="l">record</th></tr></thead><tbody></tbody></table></div>
+  <div class="vw-card"><h3>Laser</h3><table class="vw-kv" id="simlidar"></table></div>
+  <div class="vw-card"><h3>Robot</h3><table class="vw-kv" id="simrobot"></table></div>
+  <div class="vw-card"><h3>Odometry <span class="vw-right vw-hint">noise, timing, freezes</span></h3><table class="vw-kv" id="simodom"></table></div>
+  <div class="vw-card"><h3>Generate <span class="vw-right vw-hint">a simulation source (SLAM input + ground truth)</span></h3>
+    <div class="vw-row">name <input id="simname" placeholder="the environment's" size="14"> seed <input id="simseed" type="number" value="1" style="width: 60px">
+      laps <input id="simlaps" type="number" min="1" placeholder="env" style="width: 50px"></div>
+    <div class="vw-row"><button class="vw-btn primary" id="simgen">Generate</button><span class="vw-hint" id="simgenmsg"></span></div>
+    <div class="vw-scroll" style="max-height: 180px"><table class="vw-table" id="simjobs"><tbody></tbody></table></div>
   </div>
 </section>
 
@@ -109,6 +130,15 @@
 </section>
 
 <section class="vw-pane" id="tab-map">
+  <div class="vw-card"><h3>Walls <span class="vw-right vw-hint">line segments from the map (CAD style)</span></h3>
+    <div class="vw-row"><button class="vw-btn primary small" id="wallsbtn" title="extract the shown run's walls; on a simulation, scored against the true floor plan">Extract walls</button>
+      <label class="vw-switch" title="turn walls within 4 deg of a dominant direction onto it"><input type="checkbox" id="wallsnap"> snap to axes</label></div>
+    <div class="vw-row"><label class="vw-switch"><input type="checkbox" id="showwalls" checked> walls</label>
+      <label class="vw-switch" title="simulations: the environment's walls"><input type="checkbox" id="showtrue" checked> true walls</label>
+      <a class="vw-btn small" id="dlsvg" href="/api/walls/download?kind=svg" download>SVG</a>
+      <a class="vw-btn small" id="dldxf" href="/api/walls/download?kind=dxf" download>DXF</a></div>
+    <table class="vw-kv" id="wallmetrics"></table>
+  </div>
   <div class="vw-card"><h3>Size</h3><div id="mapsize" class="vw-hint">–</div></div>
   <div class="vw-card"><h3>Display</h3>
     <div class="vw-row">colouring <span class="vw-seg" id="colour"><button data-v="uniform" class="on">one</button><button data-v="submap">per submap</button>
