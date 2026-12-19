@@ -51,7 +51,7 @@
       <label class="vw-switch" title="laser beams clear ghost points (people, misplaced scans) in each submap and across overlapping submaps; the clear area is shown"><input type="checkbox" value="--free-space" checked> free space</label>
       <label class="vw-switch" title="after the run: every keyframe aligned against the whole map, re-optimised (3 passes): removes doubled walls between passes"><input type="checkbox" value="--map-opt"> map optimisation</label>
       <label class="vw-switch" title="the wide loop search by branch and bound over cached grid pyramids: the best pose exhaustively, about 7x faster"><input type="checkbox" value="--lc-bnb" checked> fast loop search</label>
-      <label class="vw-switch" title="loop search and optimisation on a worker thread (--async): results are applied when the worker is done, the tracker never waits for it. Results can differ slightly between runs (timing); ct_frontend --async-delay D gives reproducible runs"><input type="checkbox" value="--async" checked> background loops</label>
+      <label class="vw-switch" title="the back end (loop search, optimisation) on its own thread (--decouple --async): it takes the keyframes in order and the tracker never waits for it; the result is the same as a synchronous run, on every run"><input type="checkbox" value="--async" checked> background loops</label>
     </div>
     <div class="vw-form">
       <label for="speed" title="a live sensor: each frame arrives at its log time (x this speed); max: as fast as SLAM goes">speed</label>
