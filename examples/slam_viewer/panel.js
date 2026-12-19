@@ -3,7 +3,8 @@
 // Everything goes through vw.api (JSON) and vw.on (server-sent events); Python draws the 3D view.
 const $ = (s) => document.querySelector(s);
 const KINDS = { ok: ["#16a34a", "accepted"], degen: ["#0891b2", "corridor match"], held: ["#d97706", "held (big)"],
-  big: ["#dc2626", "confirmed big"], nb: ["#9ca3af", "rejected: neighbourhood"], degen_big: ["#9333ea", "corridor: too big"] };
+  big: ["#dc2626", "confirmed big"], nb: ["#9ca3af", "rejected (nb)"], degen_big: ["#9333ea", "corridor, too big"],
+  expired: ["#d1d5db", "expired"] };
 let S = null, runs = [];
 const fmt = (v, k = 0) => (v === null || v === undefined ? "–" : Number(v).toFixed(k));
 const err = (e) => alert(e.message || e);
@@ -30,7 +31,7 @@ function controls() {
   st.className = "vw-pill " + (replaying ? "info" : live ? "ok" : cur && cur.status === "failed" ? "bad" : "");
   st.textContent = replaying ? `replay ${S.replay}×${S.paused ? " (paused)" : ""}` :
     live ? `live ${cur.realtime ? cur.realtime + "× " + (cur.frames || "") : "max"}` : cur ? cur.status : S && S.run ? "record" : "–";
-  $("#framesrow").style.opacity = Number($("#speed").value) > 0 ? 1 : 0.45;
+  $("#frames").style.opacity = Number($("#speed").value) > 0 ? 1 : 0.45;
 }
 $("#runsel").onchange = (e) => vw.api("/api/open", { run: e.target.value }).catch(err);
 $("#speed").onchange = controls;
@@ -157,7 +158,11 @@ vw.on("state", (s) => {
 
 
 // ---- loops -------------------------------------------------------------------------------------------------------
-$("#legend").innerHTML = Object.entries(KINDS).map(([k, [c, lab]]) => `<label class="vw-switch"><input type="checkbox" data-k="${k}"><i class="vw-dot" style="background:${c}"></i>${lab}</label>`).join("");
+const KIND_TIP = { ok: "accepted loop closures", degen: "corridor matches (constrained across the corridor only)",
+  held: "big corrections waiting for a second match that agrees", big: "big corrections confirmed by a second match",
+  nb: "rejected: inconsistent with the neighbourhood", degen_big: "corridor matches whose correction was too big",
+  expired: "held big candidates never confirmed (drawn grey)" };
+$("#legend").innerHTML = Object.entries(KINDS).map(([k, [c, lab]]) => `<label class="vw-switch" title="${KIND_TIP[k] || lab}"><input type="checkbox" data-k="${k}"><i class="vw-dot" style="background:${c}"></i>${lab}</label>`).join("");
 for (const i of $("#legend").querySelectorAll("input")) i.onchange = () => vw.api("/api/display", { show: { [i.dataset.k]: i.checked } }).catch(err);
 let evRows = [], edState = null;
 function renderEvents() {

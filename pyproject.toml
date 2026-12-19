@@ -9,7 +9,7 @@ description = "A viser 3D view with your own HTML side panel, on one port"
 readme = "README.md"
 requires-python = ">=3.10"
 license = {text = "MIT"}
-dependencies = ["viser>=1.1"]
+dependencies = ["viser>=1.1", "plotly>=5"]  # plotly: its JS bundle for the performance plots
 
 [project.optional-dependencies]
 dev = ["pytest>=7"]

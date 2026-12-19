@@ -11,7 +11,9 @@
 // Widgets for the Python components (viser_webui.components):
 //   vw.views(el)                          camera presets as segmented buttons (Views: top, front, side, iso, extras)
 //   vw.perfBadge(el)                      a compact pill: cycle time / budget, coloured, details on hover (PerfMonitor)
-//   vw.perfPanel(el)                      cards: now (pills) and plots of cycle time vs budget, speed, latency, frames used
+//   vw.pplot(el, series, o)               the same plot with Plotly (vw.loadPlotly() first), the canvas one as fallback
+//   vw.perfPanel(el)                      cards: now (pills) and plots of cycle time vs budget, its parts (stacked), speed,
+//                                         latency, frames used, and one plot per unit of the extra stats
 (function () {
   const token = document.querySelector('meta[name="vw-token"]').content;
   const frame = document.getElementById("vw-viser");
@@ -50,7 +52,7 @@
       const on = el.querySelector("button.on");
       return on ? on.dataset.v : null;
     },
-    plot, views, perfBadge, perfPanel,
+    plot, pplot, loadPlotly, views, perfBadge, perfPanel,
   };
   es = new EventSource("/api/events");
 
@@ -118,11 +120,20 @@
   function perfPanel(el) {
     el.innerHTML = `<div class="vw-card"><h3>Now <span class="vw-right vw-hint">last seconds</span></h3><div class="vw-row" data-now>
         <span class="vw-hint">no timing yet</span></div></div>
-      <div class="vw-card"><h3>Cycle time per frame <span class="vw-right vw-hint">ms</span></h3><canvas class="vw-plot" data-p="cyc"></canvas>
-        <label class="vw-switch"><input type="checkbox" data-log checked> log scale</label></div>
-      <div class="vw-card"><h3>Speed <span class="vw-right vw-hint">data s per wall s</span></h3><canvas class="vw-plot" data-p="speed"></canvas></div>
-      <div class="vw-card"><h3>Latency <span class="vw-right vw-hint">arrival to result, ms</span></h3><canvas class="vw-plot" data-p="lat"></canvas></div>
-      <div class="vw-card"><h3>Frames used <span class="vw-right vw-hint">%</span></h3><canvas class="vw-plot" data-p="used"></canvas></div>`;
+      <div class="vw-card"><h3>Cycle time per frame <span class="vw-right vw-hint" style="display: inline-flex; gap: 8px; align-items: center">
+        <label class="vw-switch"><input type="checkbox" data-log> log</label> ms</span></h3><div class="vw-pplot" data-p="cyc"></div></div>
+      <div class="vw-card"><h3>Cycle time by phase <span class="vw-right vw-hint">ms per frame, stacked</span></h3><div class="vw-pplot" data-p="parts"></div></div>
+      <div class="vw-card"><h3>Speed <span class="vw-right vw-hint">data s per wall s</span></h3><div class="vw-pplot" data-p="speed"></div></div>
+      <div class="vw-card"><h3>Latency <span class="vw-right vw-hint">arrival to result, ms</span></h3><div class="vw-pplot" data-p="lat"></div></div>
+      <div class="vw-card"><h3>Frames used <span class="vw-right vw-hint">%</span></h3><div class="vw-pplot" data-p="used"></div></div>
+      <div data-stats></div>`;
+    const PART_COL = ["#0891b2", "#c026d3", "#ca8a04", "#4b5563"], STAT_COL = ["#257de0", "#dc2626", "#16a34a", "#d97706", "#7c3aed", "#0891b2"];
+    // "group: label [unit]" -> [group, label, unit]: one plot per group and unit, titled by the group
+    const parseStat = (k) => {
+      const m = /^(.*?)\s*\[([^\]]+)\]$/.exec(k), name = m ? m[1] : k, unit = m ? m[2] : "";
+      const c = name.indexOf(": ");
+      return c > 0 ? [name.slice(0, c), name.slice(c + 2), unit] : [name, name, unit];
+    };
     let last = null;
     const q = (s) => el.querySelector(s);
     const draw = () => {
@@ -135,19 +146,85 @@
              `speed ${fm(s.speed, 1)}×` + (s.target ? ` of ${s.target}×` : " free"), "data seconds per wall second") +
         (s.used_pct !== null ? pill(s.used_pct < 50 ? "warn" : "", `frames ${fm(s.used_pct)} %`, "frames used of those arrived") : "") +
         (s.latency_s !== null ? pill(s.latency_max_s > 1 ? "warn" : "", `latency ${fm(s.latency_s * 1e3)} ms`, "arrival to result") : "") +
-        (s.over_budget_pct !== null ? pill("", `over budget ${fm(s.over_budget_pct)} %`, "windows whose worst frame exceeded the budget") : "");
-      plot(q('[data-p="cyc"]'), [{ name: "mean", color: "#257de0", xs: t, ys: S.cycle }, { name: "worst", color: "#dc2626", xs: t, ys: S.cycle_max, width: 1 },
+        (s.over_budget_pct !== null ? pill("", `over budget ${fm(s.over_budget_pct)} %`, "windows whose worst frame exceeded the budget") : "") +
+        Object.entries(s.parts || {}).map(([k, v]) => pill("", `${k} ${fm(v, 1)} ms` + (s.cycle_ms ? ` (${fm(100 * v / s.cycle_ms)} %)` : ""),
+          "share of the mean cycle time")).join("");
+      pplot(q('[data-p="cyc"]'), [{ name: "mean", color: "#257de0", xs: t, ys: S.cycle }, { name: "worst", color: "#dc2626", xs: t, ys: S.cycle_max, width: 1 },
         { name: "budget", color: "#16a34a", xs: t, ys: S.budget, dash: [4, 3] }], { ylog: q("[data-log]").checked, xlabel: "data s" });
-      plot(q('[data-p="speed"]'), [{ name: "achieved", color: "#257de0", xs: t, ys: S.speed }],
+      const parts = Object.entries(S.parts || {});
+      q('[data-p="parts"]').parentElement.style.display = parts.length ? "" : "none";
+      if (parts.length) pplot(q('[data-p="parts"]'), parts.map(([k, ys], j) => ({ name: k, color: PART_COL[j % PART_COL.length], xs: t, ys, stack: true })),
+        { ymin: 0, xlabel: "data s" });
+      // the extra stats, one plot per unit (cards made when a unit first appears)
+      const groups = {};
+      for (const [k, ys] of Object.entries(S.stats || {})) {
+        const [grp, lab, u] = parseStat(k), key = grp + "\u0000" + u;
+        (groups[key] = groups[key] || { grp, u, list: [] }).list.push([lab, ys]);
+      }
+      const box = q("[data-stats]");
+      for (const [key, { grp, u, list }] of Object.entries(groups)) {
+        let cv = [...box.querySelectorAll(".vw-pplot")].find((c) => c.dataset.k === key);
+        if (!cv) {
+          const card = document.createElement("div"); card.className = "vw-card";
+          card.innerHTML = `<h3></h3><div class="vw-pplot"></div>`;
+          card.querySelector("h3").innerHTML = `${grp.replace(/</g, "&lt;")} <span class="vw-right vw-hint">${u.replace(/</g, "&lt;")}</span>`;
+          cv = card.querySelector(".vw-pplot"); cv.dataset.k = key; box.appendChild(card);
+        }
+        const neg = list.some(([, ys]) => ys.some((v) => v !== null && v < 0));
+        pplot(cv, list.map(([lab, ys], j) => ({ name: lab, color: STAT_COL[j % STAT_COL.length], xs: t, ys })), neg ? { xlabel: "data s" } : { ymin: 0, xlabel: "data s" });
+      }
+      pplot(q('[data-p="speed"]'), [{ name: "achieved", color: "#257de0", xs: t, ys: S.speed }],
         { ymin: 0, hline: S.target ? [{ y: S.target, color: "#16a34a", label: `target ${S.target}×` }] : [], xlabel: "data s" });
-      plot(q('[data-p="lat"]'), [{ name: "latency", color: "#d97706", xs: t, ys: S.latency.map((v) => (v === null ? null : v * 1e3)) }], { ymin: 0, xlabel: "data s" });
-      plot(q('[data-p="used"]'), [{ name: "used", color: "#7c3aed", xs: t, ys: S.used_pct }], { ymin: 0, ymax: 100, xlabel: "data s" });
+      pplot(q('[data-p="lat"]'), [{ name: "latency", color: "#d97706", xs: t, ys: S.latency.map((v) => (v === null ? null : v * 1e3)) }], { ymin: 0, xlabel: "data s" });
+      pplot(q('[data-p="used"]'), [{ name: "used", color: "#7c3aed", xs: t, ys: S.used_pct }], { ymin: 0, ymax: 100, xlabel: "data s" });
     };
+    loadPlotly().then(draw);  // the plots switch to Plotly once it is loaded (canvas until then, or if it cannot load)
     vw.on("vw-perf", (p) => { last = p; draw(); });
     vw.onTab(() => requestAnimationFrame(draw));
     q("[data-log]").onchange = draw;
     addEventListener("resize", draw);
     vw.api("/api/vw/perf").then((p) => { last = p; draw(); }).catch(() => {});
+  }
+
+  // ---- Plotly (served by the library from the plotly package): loaded on first use --------------------------------
+  let plotlyP = null;
+  function loadPlotly() {
+    if (window.Plotly) return Promise.resolve(true);
+    if (!plotlyP) plotlyP = new Promise((res) => {
+      const sc = document.createElement("script"); sc.src = "/vw/plotly.min.js";
+      sc.onload = () => res(!!window.Plotly); sc.onerror = () => res(false); document.head.appendChild(sc);
+    });
+    return plotlyP;
+  }
+  // series: {name, color, xs, ys, dash ([on, off]), width, stack}; o: {ylog, ymin, ymax, hline: [{y, color, label}], xlabel}
+  function pplot(el, series, o = {}) {
+    if (!el.clientWidth) return;
+    if (!window.Plotly) {  // fallback: the canvas plot
+      let cv = el.querySelector("canvas");
+      if (!cv) { cv = document.createElement("canvas"); cv.className = "vw-plot"; el.appendChild(cv); }
+      return plot(cv, series, o);
+    }
+    const cv = el.querySelector("canvas"); if (cv) cv.remove();
+    const traces = series.map((s) => ({
+      type: "scatter", mode: "lines", name: s.name, x: s.xs, y: s.ys, connectgaps: false,
+      line: { color: s.color, width: s.width || 1.5, dash: s.dash ? "dash" : "solid" },
+      ...(s.stack ? { stackgroup: "one" } : {}),
+      hovertemplate: "%{y:.3~g}<extra>" + s.name + "</extra>" }));
+    const yr = (o.ymin !== undefined || o.ymax !== undefined) && !o.ylog;
+    const layout = {
+      height: 170, margin: { l: 44, r: 8, t: 6, b: 30 }, font: { size: 11, family: "system-ui, sans-serif", color: "#444" },
+      paper_bgcolor: "rgba(0,0,0,0)", plot_bgcolor: "rgba(0,0,0,0)", hovermode: "x unified", showlegend: series.length > 1,
+      legend: { orientation: "h", y: 1.02, yanchor: "bottom", x: 0, font: { size: 10.5 }, bgcolor: "rgba(0,0,0,0)" },
+      xaxis: { title: { text: o.xlabel || "", font: { size: 10.5 }, standoff: 2 }, gridcolor: "#eee", zeroline: false, automargin: true },
+      yaxis: { type: o.ylog ? "log" : "linear", gridcolor: "#eee", zeroline: false, automargin: true,
+               ...(yr ? { autorange: false, range: [o.ymin ?? 0, o.ymax !== undefined ? o.ymax * 1.05 : Math.max(1e-9, ...series.flatMap((s) => s.ys.filter((v) => v !== null))) * 1.08] } : {}) },
+      shapes: (o.hline || []).map((h) => ({ type: "line", xref: "paper", x0: 0, x1: 1, y0: h.y, y1: h.y, line: { color: h.color || "#999", dash: "dash", width: 1 } })),
+      annotations: (o.hline || []).filter((h) => h.label).map((h) => ({ xref: "paper", x: 1, xanchor: "right", y: h.y, yanchor: "bottom", text: h.label,
+                                                                   showarrow: false, font: { size: 10.5, color: h.color || "#999" } })),
+    };
+    if (series.length > 1) layout.margin.t = 22;
+    Plotly.react(el, traces, layout, { displaylogo: false, responsive: true,
+      modeBarButtonsToRemove: ["select2d", "lasso2d", "autoScale2d", "toggleSpikelines", "hoverClosestCartesian", "hoverCompareCartesian"] });
   }
 
   // ---- a small line plot on a canvas (no library) -----------------------------------------------------------------
@@ -156,12 +233,24 @@
     if (!W || !H) return;
     if (cv.width !== W * d || cv.height !== H * d) { cv.width = W * d; cv.height = H * d; }
     const g = cv.getContext("2d"); g.setTransform(d, 0, 0, d, 0, 0); g.clearRect(0, 0, W, H);
-    const L = 42, R = 8, T = 16, B = 22;
-    const tr = (v) => (o.ylog ? Math.log10(Math.max(v, 1e-9)) : v);
+    const L = 42, R = 8, B = 22;
+    g.font = "11px system-ui, sans-serif";
+    const leg = [];  // legend entries laid out in rows within the width
+    { let lx = L, row = 0;
+      for (const s of series) {
+        const w = g.measureText(s.name).width + 26;
+        if (lx + w > W - R && lx > L) { lx = L; row++; }
+        leg.push([lx, row]); lx += w;
+      } }
+    const T = 16 + 13 * (leg.length ? leg[leg.length - 1][1] : 0);
+    const LOGMIN = o.logmin ?? 0.01;  // log scale: values below this neither set the range nor fall off the plot
+    const tr = (v) => (o.ylog ? Math.log10(Math.max(v, LOGMIN)) : v);
     let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity;
     for (const s of series) for (let i = 0; i < s.xs.length; i++) {
       const y = s.ys[i]; if (y === null || !isFinite(y)) continue;
-      x0 = Math.min(x0, s.xs[i]); x1 = Math.max(x1, s.xs[i]); y0 = Math.min(y0, tr(y)); y1 = Math.max(y1, tr(y));
+      x0 = Math.min(x0, s.xs[i]); x1 = Math.max(x1, s.xs[i]);
+      if (o.ylog && y < LOGMIN) continue;
+      y0 = Math.min(y0, tr(y)); y1 = Math.max(y1, tr(y));
     }
     for (const h of o.hline || []) { y0 = Math.min(y0, tr(h.y)); y1 = Math.max(y1, tr(h.y)); }
     if (o.ymin !== undefined) y0 = tr(o.ymin);
@@ -185,8 +274,9 @@
       g.strokeStyle = h.color || "#999"; g.setLineDash([4, 3]); g.beginPath(); g.moveTo(L, Y(h.y)); g.lineTo(W - R, Y(h.y)); g.stroke();
       g.setLineDash([]); if (h.label) { g.fillStyle = h.color || "#999"; g.fillText(h.label, W - R - g.measureText(h.label).width, Y(h.y) - 3); }
     }
-    let lx = L + 70;  // series and their legend
+    let li = 0;  // series and their legend
     for (const s of series) {
+      const [lx, row] = leg[li++];
       g.strokeStyle = s.color; g.lineWidth = s.width || 1.5; g.setLineDash(s.dash || []); g.beginPath();
       let pen = false;
       for (let i = 0; i < s.xs.length; i++) {
@@ -194,7 +284,7 @@
         const px = X(s.xs[i]), py = Y(y); if (pen) g.lineTo(px, py); else { g.moveTo(px, py); pen = true; }
       }
       g.stroke(); g.setLineDash([]);
-      g.fillStyle = s.color; g.fillRect(lx, 5, 10, 3); g.fillStyle = "#444"; g.fillText(s.name, lx + 13, 11); lx += g.measureText(s.name).width + 26;
+      g.fillStyle = s.color; g.fillRect(lx, 5 + 13 * row, 10, 3); g.fillStyle = "#444"; g.fillText(s.name, lx + 13, 11 + 13 * row);
     }
   }
 })();

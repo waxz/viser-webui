@@ -34,6 +34,7 @@ from loop_editor import Editor  # noqa: E402
 from viser_webui import ApiError, File, PerfMonitor, Views, WebUI  # noqa: E402
 
 HERE = Path(__file__).resolve().parent
+HELD_TIMEOUT_SCANS = 400  # a held (big) loop candidate not confirmed within this many scans is drawn as expired
 # a GPU job's comparison layers: name -> (array in the job's .npz, colour, kind, height, shown by default)
 GPU_LAYERS_DEFAULT = {
     "map_in": ("map_in", (59, 130, 246), "cloud", 0.0, False),     # the run's own map (its trajectory)
@@ -56,7 +57,8 @@ CAD_DEFAULT_ON = {"walls": True, "arcs": True, "doors": True, "openings": True, 
                   "pts_structure": False, "pts_clutter": True, "pts_transient": True, "pts_other": False}
 KINDS = {"ok": ((22, 163, 74), "accepted"), "degen": ((8, 145, 178), "corridor match"), "held": ((217, 119, 6), "held (big)"),
          "big": ((220, 38, 38), "confirmed big"), "nb": ((156, 163, 175), "rejected: neighbourhood"),
-         "degen_big": ((147, 51, 234), "corridor: too big")}
+         "degen_big": ((147, 51, 234), "corridor: too big"),
+         "expired": ((209, 213, 219), "held, not confirmed")}  # a held candidate later rejected or timed out: never applied
 
 
 def load_run_manager(folder: Path):
@@ -78,6 +80,32 @@ def quat_z(th: float) -> tuple[float, float, float, float]:
     return (math.cos(th / 2), 0.0, 0.0, math.sin(th / 2))
 
 
+def _perf_parts(e: dict) -> dict | None:
+    """The cycle split (ct_frontend's perf event): by phase on the tracking thread (registration, map update, the back
+    end's step or wait, the viewer output, the rest); older events: the front end and the back end on the tracker."""
+    if "ph_reg_ms" in e:  # by phase on the tracking thread (ms per frame)
+        return {"registration": e["ph_reg_ms"], "map update": e["ph_map_ms"], "back end": e["ph_back_ms"],
+                "viewer output": e["ph_view_ms"], "other": e["ph_other_ms"]}
+    if "fe_ms" not in e:
+        return None
+    return {"front end": e["fe_ms"], "back end on tracker": e["bw_ms"]}
+
+
+def _perf_stats(e: dict) -> dict | None:
+    """Further series: the back-end steps' compute time and the worst wait; the odometry stream's time offset, heading
+    sigma and share of extrapolated sweeps."""
+    if "fe_ms" not in e:
+        return None
+    st = {"back end: tracker wait, worst [ms]": e["bw_max_ms"]}
+    if e.get("bs_n"):
+        st.update({"back end: step, mean [ms]": e["bs_ms"], "back end: step, worst [ms]": e["bs_max_ms"]})
+    if "odom_tau_ms" in e:
+        st.update({"odometry time offset: tau [s]": e["odom_tau_ms"] / 1e3,
+                   "odometry heading sigma: per sweep [deg]": e["odom_sig_deg"],
+                   "odometry extrapolated: sweeps [%]": e["odom_extrap_pct"]})
+    return st
+
+
 class Feed:
     """One run's events -> the viser scene and the panel's state. Replays (paced) or follows a live run."""
 
@@ -85,7 +113,7 @@ class Feed:
         self.ui, self.runs, self.perfmon = ui, runs, perf
         self.lock = threading.RLock()
         self.display = {"point_size": 0.06, "colour": "uniform", "map_rgb": (60, 60, 60), "traj_width": 3.0,
-                        "show": {k: k not in ("ok", "degen") for k in KINDS}, "scan": True, "free": True,
+                        "show": {k: k not in ("ok", "degen", "expired") for k in KINDS}, "scan": True, "free": True,
                         "walls": True, "true_walls": True}
         self.thread: threading.Thread | None = None
         self.stop_flag = threading.Event()
@@ -241,6 +269,11 @@ class Feed:
                 self.display["show"]["ok"] = True
         elif k == "prog":
             self.last = e
+            i_now = int(e.get("i", 0))
+            for h in self.loops:
+                if h.get("k") == "held" and not h.get("confirmed") and i_now - int(h.get("i", i_now)) > HELD_TIMEOUT_SCANS:
+                    h["k"] = "expired"
+                    self.dirty_loops = True
             if e.get("scan"):
                 p = np.asarray(e["scan"], np.float32).reshape(-1, 2) / 100.0
                 self.scan = np.c_[p, np.zeros(len(p), np.float32)]
@@ -273,6 +306,14 @@ class Feed:
         elif k == "loop":
             e["n"] = len(self.loops)
             e["src"] = e.get("src", "fixed")
+            if e.get("k") in ("nb", "big", "degen_big"):  # the same candidate resolved (same submap, target within 2 m)
+                for h in self.loops:
+                    if (h.get("k") == "held" and not h.get("confirmed") and h.get("sm") == e.get("sm")
+                            and math.hypot(h["q"][0] - e["q"][0], h["q"][1] - e["q"][1]) < 2.0):
+                        if e.get("k") == "big":
+                            h["confirmed"] = True  # the back end confirmed it (the big event is the applied loop)
+                        else:
+                            h["k"] = "expired"
             self.loops.append(e)
             self.dirty_loops = True
         elif k == "perf":  # the producer's timing windows -> the library's monitor
@@ -280,7 +321,8 @@ class Feed:
                              n=e.get("n", 1), speed=e.get("speed"), target=e.get("target", 0.0),
                              latency_s=e.get("lat_s") if e.get("target") else None,
                              latency_max_s=e.get("lat_max_s") if e.get("target") else None,
-                             arrived=e.get("arrived"), used=e.get("used"), wall=e.get("el"))
+                             arrived=e.get("arrived"), used=e.get("used"), wall=e.get("el"),
+                             parts=_perf_parts(e), stats=_perf_stats(e))
         elif k == "end":
             self.ended = True
 

@@ -312,6 +312,8 @@ class _Handler(BaseHTTPRequestHandler):
             return self._proxy() if self.ui.viser_mode == "proxy" else self._json({"error": "viser is on its own port"}, 404)
         if path in ("/", "/index.html"):
             return self._send(200, self.ui.page(), TYPES[".html"])
+        if path == "/vw/plotly.min.js":  # the plotly package's bundle (the performance plots), when installed
+            return self._plotly()
         if path.startswith("/vw/"):
             return self._file(HERE / "static", path[4:])
         if path.startswith("/static/") and self.ui.static:
@@ -356,6 +358,16 @@ class _Handler(BaseHTTPRequestHandler):
             name = "".join(ch for ch in out.filename if ch.isalnum() or ch in "._-") or "download"
             return self._send(200, out.path.read_bytes(), out.ctype, {"Content-Disposition": f'attachment; filename="{name}"'})
         self._json({} if out is None else out)
+
+    def _plotly(self) -> None:
+        try:
+            import plotly
+        except ImportError:
+            return self._json({"error": "plotly is not installed"}, 404)
+        p = Path(plotly.__file__).parent / "package_data" / "plotly.min.js"
+        if not p.is_file():
+            return self._json({"error": "no plotly.min.js in the plotly package"}, 404)
+        self._send(200, p.read_bytes(), TYPES[".js"], {"Cache-Control": "max-age=86400"})
 
     def _file(self, root: Path, rel: str) -> None:
         p = (root / rel).resolve()

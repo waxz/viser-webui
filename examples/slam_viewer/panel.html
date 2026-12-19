@@ -1,34 +1,33 @@
 <div class="vw-topbar">
   <div class="vw-brand"><span class="vw-logo">◆</span> SLAM</div>
-  <select id="runsel" title="the run shown (live while it runs)" style="max-width: 200px"></select>
   <span id="status" class="vw-pill">–</span>
-  <div style="flex-basis: 100%; height: 0"></div>
   <span id="views"></span>
   <span id="perfbadge" title="cycle time / budget"></span>
 </div>
 <nav class="vw-tabs">
   <button data-tab="run" title="a source (a log, a simulation, a record) and what runs on it">Run</button>
-  <button data-tab="sim" title="environments, sensor and odometry: generate a simulated source">Simulator</button>
-  <button data-tab="perf" title="cycle time, real-time budget, lag and speed">Performance</button>
-  <button data-tab="loops" title="every loop event; the interactive editor (accept, reject, pair, manual loops)">Loop closure <span class="vw-count" id="nloops">0</span></button>
-  <button data-tab="map">Map</button>
+  <button data-tab="sim" title="Simulator: environments, sensor and odometry; generate a simulated source">Sim</button>
+  <button data-tab="perf" title="Performance: cycle time and its parts, real-time budget, latency, speed, back end, odometry">Perf</button>
+  <button data-tab="loops" title="Loop closure: every loop event; the interactive editor (accept, reject, pair, manual loops)">Loops <span class="vw-count" id="nloops">0</span></button>
+  <button data-tab="map" title="Map: walls, size, display">Map</button>
   <button data-tab="cad" title="the run's CAD map: walls by computer vision refined by the points, CAD constraints, doors, point labels">CAD</button>
   <button data-tab="gpu" title="offline jobs on a finished run, on the GPU: exhaustive loop search and a robust pose graph">GPU</button>
 </nav>
 
 <section class="vw-pane" id="tab-run">
-  <div class="vw-card"><h3>Progress <span class="vw-right vw-hint" id="pshort"></span></h3>
+  <div class="vw-card"><h3>Shown run <span class="vw-right vw-hint" id="pshort"></span></h3>
+    <div class="vw-row"><select id="runsel" title="the run shown in the 3D view (live while it runs); finished runs can be replayed as a record source" style="width: 100%"></select></div>
     <div class="vw-bar"><div id="pbar"></div></div>
     <div class="vw-hint" id="ptext" style="margin-top: 4px">–</div>
-    <div class="vw-row"><button class="vw-btn small" id="scorebtn">Score</button><span id="score" class="vw-hint"></span></div>
-    <div class="vw-row"><button class="vw-btn small" id="rpexport" title="the shown run: its events, meta and pose graph in one gzip file (a record source)">Export as record</button>
-      <span class="vw-hint" id="rpexported"></span></div>
+    <div class="vw-row"><button class="vw-btn small" id="scorebtn" title="the shown run against its ground truth or relations">Score</button>
+      <button class="vw-btn small" id="rpexport" title="the shown run: its events, meta and pose graph in one gzip file (a record source)">Export as record</button></div>
+    <div class="vw-hint" id="score"></div><div class="vw-hint" id="rpexported"></div>
   </div>
   <div class="vw-card"><h3>Source <span class="vw-right vw-hint">logs and simulations run SLAM; records replay</span></h3>
-    <div class="vw-row"><span class="vw-seg" id="srckind"><button data-v="log" class="on" title="recorded sensor data (CARMEN logs, Stata)">log</button>
+    <div class="vw-row"><span class="vw-seg vw-fill" id="srckind" style="flex: 1"><button data-v="log" class="on" title="recorded sensor data (CARMEN logs, Stata)">log</button>
       <button data-v="sim" title="generated in the Simulator tab: a ground truth and the true walls">simulation</button>
       <button data-v="rec" title="a run's events (a finished run or an exported record): replayed, no SLAM">record</button></span></div>
-    <div class="vw-row"><select id="srcsel" style="max-width: 100%"></select></div>
+    <div class="vw-row"><select id="srcsel" style="width: 100%"></select></div>
     <div class="vw-hint" id="srcabout"></div>
   </div>
   <div class="vw-card" id="replaycard" style="display: none"><h3>Replay <span class="vw-right vw-hint">recorded events, paced</span></h3>
@@ -42,34 +41,38 @@
   </div>
   <div class="vw-card" id="slamcard"><h3>SLAM run</h3>
     <div class="vw-row"><span class="vw-seg" id="fw"><button data-v="ours" class="on">ours</button><button data-v="cartographer">Cartographer</button></span>
-      <input id="label" placeholder="label" size="10"></div>
+      <input id="label" placeholder="label" style="flex: 1; min-width: 60px"></div>
     <div class="vw-grid2" id="flags">
       <label class="vw-switch"><input type="checkbox" value="--lc-adaptive" checked> adaptive search</label>
       <label class="vw-switch"><input type="checkbox" value="--fe-fix" checked> front-end fixes</label>
       <label class="vw-switch"><input type="checkbox" value="--lc-degenerate" checked> corridor matches</label>
       <label class="vw-switch"><input type="checkbox" value="--lc-free-side" checked> free side</label>
-      <label class="vw-switch"><input type="checkbox" value="--lc-pair-info"> corridor-aware pairing</label>
+      <label class="vw-switch"><input type="checkbox" value="--lc-pair-info"> corridor pairing</label>
       <label class="vw-switch" title="laser beams clear ghost points (people, misplaced scans) in each submap and across overlapping submaps; the clear area is shown"><input type="checkbox" value="--free-space" checked> free space</label>
       <label class="vw-switch" title="after the run: every keyframe aligned against the whole map, re-optimised (3 passes): removes doubled walls between passes"><input type="checkbox" value="--map-opt"> map optimisation</label>
       <label class="vw-switch" title="the wide loop search by branch and bound over cached grid pyramids: the best pose exhaustively, about 7x faster"><input type="checkbox" value="--lc-bnb" checked> fast loop search</label>
-      <label class="vw-switch" title="loop search and optimisation on a worker thread: tracking stays real time; loops land a few keyframes later (results depend on timing)"><input type="checkbox" value="--async" checked> loop search in background</label>
+      <label class="vw-switch" title="loop search and optimisation on a worker thread (--async-delay 3): each step is applied exactly 3 keyframes later, the tracker waits there if the worker is not done. Tracking stays real time and the result is the same on every run"><input type="checkbox" value="--async" checked> background loops</label>
     </div>
-    <div class="vw-row" title="a live sensor: each frame arrives at its log time (x this speed); max: as fast as SLAM goes">speed
+    <div class="vw-form">
+      <label for="speed" title="a live sensor: each frame arrives at its log time (x this speed); max: as fast as SLAM goes">speed</label>
       <select id="speed"><option value="0">max</option><option value="1">1&times;</option><option value="2">2&times;</option>
         <option value="5">5&times;</option><option value="10" selected>10&times;</option><option value="20">20&times;</option>
-        <option value="60">60&times;</option></select></div>
-    <div class="vw-row" id="framesrow">frames <span class="vw-seg" id="frames">
-      <button data-v="step" class="on" title="every frame, frame by frame: the sensor's clock waits for SLAM (nothing missed; the speed may fall short)">every frame (step)</button>
-      <button data-v="latest" title="a live system: when SLAM is behind it works on the newest frame and drops older ones">newest (drop)</button>
-      <button data-v="queue" title="every frame, queued: SLAM falls behind (the lag grows)">every frame (queue)</button></span></div>
-    <div class="vw-row" title="the scan matcher of the front end (cpp_frontend/matchers.hpp); every check and the loop closure stay the same">matcher
-      <select id="matcher"></select></div>
-    <div class="vw-hint" id="matcherabout" style="margin: -2px 0 4px"></div>
-    <div class="vw-row" title="the pose-graph solver (ct_kfmap.hpp); all minimise the same graph">solver
-      <select id="solver"></select></div>
-    <div class="vw-row" title="loop candidate sources; each candidate is verified by the same search">loop detectors
-      <span id="detectors"></span></div>
-    <div class="vw-row">segments <input id="segments" placeholder="all scans (e.g. 5118:5800,10999:11600)" size="27"></div>
+        <option value="60">60&times;</option></select>
+      <label title="what happens when SLAM is slower than the sensor">frames</label>
+      <span class="vw-seg vw-fill" id="frames">
+        <button data-v="step" class="on" title="every frame, frame by frame: the sensor's clock waits for SLAM (nothing missed; the speed may fall short)">step</button>
+        <button data-v="latest" title="newest frame: when SLAM is behind it works on the newest frame and drops older ones (a live system)">drop</button>
+        <button data-v="queue" title="every frame, queued: SLAM falls behind (the lag grows)">queue</button></span>
+      <label for="matcher" title="the scan matcher of the front end (cpp_frontend/matchers.hpp); every check and the loop closure stay the same">matcher</label>
+      <select id="matcher"></select>
+      <div class="vw-hint" id="matcherabout"></div>
+      <label for="solver" title="the pose-graph solver (ct_kfmap.hpp); all minimise the same graph">solver</label>
+      <select id="solver"></select>
+      <label title="loop candidate sources; each candidate is verified by the same search">detectors</label>
+      <span id="detectors" class="vw-row" style="margin: 0"></span>
+      <label for="segments" title="only these scan ranges, e.g. 5118:5800,10999:11600">segments</label>
+      <input id="segments" placeholder="all scans">
+    </div>
     <div class="vw-row"><button class="vw-btn primary" id="startbtn">&#9654; Start</button>
       <button class="vw-btn danger" id="stopbtn" title="stop the shown SLAM run">&#9632; Stop</button></div>
   </div>
@@ -78,7 +81,7 @@
 
 <section class="vw-pane" id="tab-sim">
   <div class="vw-card"><h3>Environment <span class="vw-right vw-hint">walls, obstacles, the robot's route</span></h3>
-    <div class="vw-row"><select id="simenv" style="max-width: 60%"></select>
+    <div class="vw-row"><select id="simenv" style="flex: 1"></select>
       <button class="vw-btn small" id="simprev" title="draw it in the 3D view (world frame)">Preview</button>
       <button class="vw-btn small ghost" id="simclear" title="remove the preview">Clear</button></div>
     <div class="vw-hint" id="simenvabout"></div>
@@ -90,8 +93,11 @@
   <div class="vw-card"><h3>Robot</h3><table class="vw-kv" id="simrobot"></table></div>
   <div class="vw-card"><h3>Odometry <span class="vw-right vw-hint">noise, timing, freezes</span></h3><table class="vw-kv" id="simodom"></table></div>
   <div class="vw-card"><h3>Generate <span class="vw-right vw-hint">a simulation source (SLAM input + ground truth)</span></h3>
-    <div class="vw-row">name <input id="simname" placeholder="the environment's" size="14"> seed <input id="simseed" type="number" value="1" style="width: 60px">
-      laps <input id="simlaps" type="number" min="1" placeholder="env" style="width: 50px"></div>
+    <div class="vw-form">
+      <label for="simname">name</label><input id="simname" placeholder="the environment's">
+      <label for="simseed">seed</label><input id="simseed" type="number" value="1">
+      <label for="simlaps">laps</label><input id="simlaps" type="number" min="1" placeholder="the environment's">
+    </div>
     <div class="vw-row"><button class="vw-btn primary" id="simgen">Generate</button><span class="vw-hint" id="simgenmsg"></span></div>
     <div class="vw-scroll" style="max-height: 180px"><table class="vw-table" id="simjobs"><tbody></tbody></table></div>
   </div>
@@ -159,7 +165,7 @@
     <div class="vw-hint">Every revisit pair of keyframes matched on the GPU around the run's own trajectory; accepted
       loops (inliers, a clear peak, a drift gate) go into a robust pose graph. The refined trajectory is drawn in orange;
       with a ground truth, the error before and after.</div>
-    <div class="vw-row">run <select id="gpurun" style="max-width: 70%"></select></div>
+    <div class="vw-form"><label for="gpurun">run</label><select id="gpurun"></select></div>
     <table class="vw-kv" id="gpuopts"></table>
     <div class="vw-row"><label class="vw-switch" title="rebuild the trajectory with the wheel odometry's travelled distance (only where the scan cannot see forward motion; harmful where the odometry is biased)"><input type="checkbox" id="gpuodom"> odometry distance</label></div>
     <div class="vw-row"><button class="vw-btn primary" id="gpustart">Run on GPU</button><span class="vw-hint" id="gpumsg"></span></div>
