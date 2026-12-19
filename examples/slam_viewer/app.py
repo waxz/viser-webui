@@ -114,7 +114,8 @@ class Feed:
         self.lock = threading.RLock()
         self.display = {"point_size": 0.06, "colour": "uniform", "map_rgb": (60, 60, 60), "traj_width": 3.0,
                         "show": {k: k not in ("ok", "degen", "expired") for k in KINDS}, "scan": True, "free": True,
-                        "walls": True, "true_walls": True}
+                        "walls": True, "true_walls": True, "gt": True}
+        self.gt_lookup = None  # run id -> the ground-truth file of its dataset, or None (set by main)
         self.thread: threading.Thread | None = None
         self.stop_flag = threading.Event()
         self.reset(None, 0)
@@ -148,6 +149,38 @@ class Feed:
         self.size_at = 0.0
         self.record, self.paused, self.anchor, self.replay_t = None, False, None, None
         self.framed = False  # a newly shown run is framed once its trajectory appears
+        # the dataset's ground truth (simulations, OpenLORIS, Stata): its poses (t, x, y, th), drawn in the run's frame
+        # once the run's first stamp is known (SLAM starts at the zero pose: the ground truth relative to its pose then)
+        self.gt_raw: np.ndarray | None = None
+        self.gt: np.ndarray | None = None
+        self.dirty_gt = False
+
+    def _load_gt(self, run: str | None) -> np.ndarray | None:
+        """The ground truth of the run's dataset (a TUM file: t x y z qx qy qz qw) as (t, x, y, yaw), or None."""
+        path = self.gt_lookup(run) if (run and self.gt_lookup) else None
+        if not path or not Path(path).exists():
+            return None
+        try:
+            a = np.loadtxt(path, ndmin=2)
+        except Exception:
+            return None
+        if a.shape[1] < 8 or len(a) < 2:
+            return None
+        a = a[np.argsort(a[:, 0])]
+        yaw = np.arctan2(2 * (a[:, 7] * a[:, 6] + a[:, 4] * a[:, 5]), 1 - 2 * (a[:, 5] ** 2 + a[:, 6] ** 2))
+        return np.c_[a[:, 0], a[:, 1], a[:, 2], yaw]
+
+    def _gt_in_run_frame(self, t0: float) -> np.ndarray | None:
+        """The ground truth relative to its pose at the run's first stamp (where SLAM's zero pose is), as (x, y)."""
+        g = self.gt_raw
+        if g is None:
+            return None
+        j = int(np.clip(np.searchsorted(g[:, 0], t0), 0, len(g) - 1))
+        x0, y0, th0 = g[j, 1], g[j, 2], g[j, 3]
+        c, s = np.cos(-th0), np.sin(-th0)
+        dx, dy = g[:, 1] - x0, g[:, 2] - y0
+        keep = g[:, 0] >= t0 - 1e-6
+        return np.c_[c * dx - s * dy, s * dx + c * dy][keep]
 
     def open(self, run: str, speed: float = 0.0, record: Path | None = None):
         """Show a run (live: follows it while it runs) or replay it (speed > 0: paced by the log's time); or replay a
@@ -157,6 +190,7 @@ class Feed:
             self._clear_scene()
             self.reset(run if record is None else f"record:{record.name}", speed)
             self.record = record
+            self.gt_raw = self._load_gt(run) if record is None else None
             self.perfmon.reset()
             self.paused = False
             self.anchor = None  # replay clock: (wall time, log time) it runs from
@@ -262,6 +296,7 @@ class Feed:
         k = e.get("e")
         if k == "start":
             self.n, self.t0, self.t1 = e.get("n", 1), e.get("t0", 0.0), e.get("t1", 1.0)
+            self.gt, self.dirty_gt = self._gt_in_run_frame(self.t0), True
             self.perfmon.reset(self.t0)
             self.framework = e.get("framework", "ours")
             self.start_params = e.get("params") or {}
@@ -328,7 +363,7 @@ class Feed:
 
     # ---- the scene -----------------------------------------------------------------------------------------------
     def _clear_scene(self):
-        for name in ("/map", "/traj", "/loops", "/scan", "/robot", "/sel", "/overlay", "/env"):
+        for name in ("/map", "/traj", "/gt", "/loops", "/scan", "/robot", "/sel", "/overlay", "/env"):
             try:
                 self.ui.scene.add_frame(name, show_axes=False).remove()
             except Exception:  # noqa: BLE001
@@ -382,6 +417,16 @@ class Feed:
             if not self.framed and len(self.traj) > 5 and getattr(self, "on_first_map", None):
                 self.framed = True
                 threading.Thread(target=self.on_first_map, daemon=True).start()
+            if self.dirty_gt or self.dirty_traj:
+                if self.gt is not None and len(self.gt) > 1 and self.display.get("gt", True):
+                    g = self.gt[:: max(1, len(self.gt) // 20000)].astype(np.float32)
+                    # on top of the trajectory and thinner: where they agree (accurate runs) both stay visible
+                    seg = np.stack([np.c_[g[:-1], np.full(len(g) - 1, 0.03)], np.c_[g[1:], np.full(len(g) - 1, 0.03)]], 1)
+                    self.handles["gt"] = sc.add_line_segments("/gt", points=seg, colors=(21, 128, 61),
+                                                              thickness=max(1.0, 0.4 * self.display["traj_width"]), thickness_units="screen")
+                elif "gt" in self.handles:
+                    self.handles.pop("gt").remove()
+                self.dirty_gt = False
             if self.dirty_traj and len(self.traj) > 1:
                 t = np.asarray(self.traj, np.float32)
                 seg = np.stack([np.c_[t[:-1], np.zeros(len(t) - 1)], np.c_[t[1:], np.zeros(len(t) - 1)]], 1)
@@ -683,7 +728,7 @@ class Feed:
             e = self.last
             return {"run": self.run, "framework": self.framework, "replay": self.speed, "ended": self.ended,
                     "paused": self.paused, "replay_t": (self.replay_t - self.t0) if self.replay_t else None,
-                    "n": self.n, "t0": self.t0, "t1": self.t1,
+                    "n": self.n, "t0": self.t0, "t1": self.t1, "has_gt": self.gt is not None,
                     "prog": {k: e[k] for k in ("i", "t", "el", "x", "y", "th")} if e else None,
                     "stats": {k: v for k, v in self.stats.items() if k != "e"}, "submaps": len(self.sm),
                     "loops": len(self.loops), "sel": self.sel, "size": self.map_size(), "display": self.display,
@@ -741,6 +786,14 @@ def main():
                allowed_hosts=a.allowed_hosts)
     perf = PerfMonitor(ui)
     feed = Feed(ui, runs, perf)
+
+    def gt_of_run(rid: str) -> str | None:  # the run's dataset (its meta.json) -> that dataset's ground truth, if any
+        try:
+            name = json.loads((runs.runs_dir / rid / "meta.json").read_text()).get("dataset")
+        except Exception:
+            return None
+        return next((d.get("gt") for d in mod.datasets(runs.extra) if d.get("name") == name), None)
+    feed.gt_lookup = gt_of_run
     views = Views(ui, bounds=feed.bounds)
 
     def robot_view():
@@ -1117,6 +1170,9 @@ def main():
             for k in ("walls", "true_walls"):
                 if k in b:
                     d[k] = bool(b[k])
+            if "gt" in b:
+                d["gt"] = bool(b["gt"])
+                feed.dirty_gt = True
             feed.dirty_sm.update(feed.sm.keys())
         feed._draw()
         feed.draw_overlay()

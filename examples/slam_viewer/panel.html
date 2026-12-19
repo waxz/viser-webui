@@ -213,6 +213,8 @@
       <tr><td>map point size (m)</td><td><input id="psize" type="number" step="0.01" min="0.01" max="1" value="0.06"></td></tr>
       <tr><td>trajectory width (px)</td><td><input id="twidth" type="number" step="0.5" min="0.5" max="12" value="3"></td></tr>
     </table>
+    <div class="vw-row"><label class="vw-switch" title="the dataset's ground-truth trajectory (simulations, OpenLORIS, Stata; the Freiburg logs have relations only), drawn as a thin dark-green line over the trajectory, relative to its pose at the run's first scan, where SLAM starts at the zero pose"><input id="showgt" type="checkbox" checked> ground truth</label>
+      <span class="vw-hint" id="gtnote"></span></div>
     <div class="vw-row"><label class="vw-switch"><input id="showscan" type="checkbox" checked> live scan</label>
       <label class="vw-switch" title="each submap's clear area (cells its beams saw through: --free-space)"><input id="showfree" type="checkbox" checked> clear area</label></div>
   </div>

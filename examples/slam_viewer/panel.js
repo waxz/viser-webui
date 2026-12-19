@@ -127,6 +127,7 @@ $("#rpexport").onclick = async () => {
 let lastGpuKey = "";
 vw.on("state", (s) => {
   S = s; controls();
+  $("#gtnote").textContent = s.run && !s.has_gt ? "(none for this dataset)" : "";
   const ck = JSON.stringify(s.cad || null);
   if (ck !== lastCadKey) { lastCadKey = ck; renderCad(); }
   const gk = JSON.stringify(s.gpu || null);
@@ -221,6 +222,7 @@ $("#colour").addEventListener("change", () => vw.api("/api/display", { colour: v
 $("#psize").onchange = (e) => vw.api("/api/display", { point_size: Number(e.target.value) }).catch(err);
 $("#twidth").onchange = (e) => vw.api("/api/display", { traj_width: Number(e.target.value) }).catch(err);
 $("#showscan").onchange = (e) => vw.api("/api/display", { scan: e.target.checked }).catch(err);
+$("#showgt").onchange = (e) => vw.api("/api/display", { gt: e.target.checked }).catch(err);
 $("#showfree").onchange = (e) => vw.api("/api/display", { free: e.target.checked }).catch(err);
 const WALL_ROWS = [["segments", "lines"], ["arcs", "arcs"], ["arc_centre_err_cm", "arc centre error (cm)"], ["arc_radius_err_cm", "arc radius error (cm)"],
   ["ridge_noise_cm", "map noise (cm)"], ["length_m", "length (m)"], ["coverage_pct", "true walls found (%)"],
