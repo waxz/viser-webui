@@ -25,7 +25,7 @@ class CadMap:
         return {"available": self.binary.exists(), "binary": str(self.binary),
                 "why": None if self.binary.exists() else f"no {self.binary} (build cpp_frontend with OpenCV)"}
 
-    def _inputs(self, rid: str):
+    def _inputs(self, rid: str, live: bool = False):
         if not rid or rid.startswith("record:") or not self.mod.NAME_RE.match(rid):
             raise ValueError("show a run first (the CAD map is built from a run's scans and trajectory)")
         run = self.runs.runs_dir / rid
@@ -33,16 +33,22 @@ class CadMap:
         argv = meta.get("argv") or []
         if len(argv) < 2 or not Path(argv[1]).exists():
             raise ValueError("the run's input scans are not available")
-        if not (run / "out.tum").exists():
-            raise ValueError("the run has not finished (no out.tum yet)")
+        if not live and not (run / "out.tum").exists():
+            raise ValueError("the run has not finished (no out.tum yet): use live")
         return run, Path(argv[1]), run / "out.tum"
 
-    def build(self, rid: str, b: dict) -> dict:
+    def build(self, rid: str, b: dict, traj_rows=None) -> dict:
+        """traj_rows: (t, x, y, heading) so far, for a live map (the scans up to the last pose are used)."""
         if not self.binary.exists():
             raise ValueError(self.info()["why"])
-        run, scans, traj = self._inputs(rid)
+        run, scans, traj = self._inputs(rid, live=traj_rows is not None)
         out = run / "cad"
         out.mkdir(exist_ok=True)
+        if traj_rows is not None:
+            traj = out / "live.tum"
+            with open(traj, "w") as f:
+                for t, x, y, h in traj_rows:
+                    f.write(f"{t:.6f} {x:.6f} {y:.6f} 0 0 0 {np.sin(h / 2):.9f} {np.cos(h / 2):.9f}\n")
         args = []
         if b.get("chunk"):
             args += ["--chunk", str(max(3.0, min(100.0, float(b.get("chunk_m", 15)))))]

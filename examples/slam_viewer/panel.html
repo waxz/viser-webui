@@ -46,10 +46,10 @@
     <div class="vw-grid2" id="flags">
       <label class="vw-switch"><input type="checkbox" value="--lc-adaptive" checked> adaptive search</label>
       <label class="vw-switch"><input type="checkbox" value="--fe-fix" checked> front-end fixes</label>
-      <label class="vw-switch"><input type="checkbox" value="--lc-degenerate"> corridor matches</label>
-      <label class="vw-switch"><input type="checkbox" value="--lc-free-side"> free side</label>
+      <label class="vw-switch"><input type="checkbox" value="--lc-degenerate" checked> corridor matches</label>
+      <label class="vw-switch"><input type="checkbox" value="--lc-free-side" checked> free side</label>
       <label class="vw-switch"><input type="checkbox" value="--lc-pair-info"> corridor-aware pairing</label>
-      <label class="vw-switch" title="laser beams clear ghost points (people, misplaced scans) in each submap and across overlapping submaps; the clear area is shown"><input type="checkbox" value="--free-space"> free space</label>
+      <label class="vw-switch" title="laser beams clear ghost points (people, misplaced scans) in each submap and across overlapping submaps; the clear area is shown"><input type="checkbox" value="--free-space" checked> free space</label>
       <label class="vw-switch" title="after the run: every keyframe aligned against the whole map, re-optimised (3 passes): removes doubled walls between passes"><input type="checkbox" value="--map-opt"> map optimisation</label>
       <label class="vw-switch" title="the wide loop search by branch and bound over cached grid pyramids: the best pose exhaustively, about 7x faster"><input type="checkbox" value="--lc-bnb" checked> fast loop search</label>
       <label class="vw-switch" title="loop search and optimisation on a worker thread: tracking stays real time; loops land a few keyframes later (results depend on timing)"><input type="checkbox" value="--async" checked> loop search in background</label>
@@ -142,6 +142,8 @@
       <label class="vw-switch" title="points at corners left out of wall fits"><input type="checkbox" id="cadcorner" checked> corner exclusion</label>
       <label class="vw-switch" title="circular arcs (opt-in)"><input type="checkbox" id="cadarcs"> arcs</label></div>
     <div class="vw-row"><button class="vw-btn primary" id="cadbuild">Build CAD map</button><span class="vw-hint" id="cadmsg"></span></div>
+    <div class="vw-row" title="rebuild the CAD map every few seconds from the poses so far, while SLAM runs or a run is replayed (online poses: loop corrections arrive as the map catches up)">
+      <label class="vw-switch"><input type="checkbox" id="cadlive"> live: update while SLAM runs or replays</label><span class="vw-hint" id="cadlivemsg"></span></div>
   </div>
   <div class="vw-card" id="cadlayerscard" style="display: none"><h3>Layers</h3>
     <div id="cadlayers"></div>

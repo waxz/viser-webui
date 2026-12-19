@@ -39,7 +39,8 @@ $("#startbtn").onclick = async () => {
   const fw = vw.seg($("#fw"));
   const flags = [...$("#flags").querySelectorAll("input:checked")].map((i) => i.value);
   try {
-    await vw.api("/api/start", { dataset: $("#srcsel").value, framework: fw, flags: fw === "ours" ? flags : [], params: {},
+    await vw.api("/api/start", { dataset: $("#srcsel").value, framework: fw, flags: fw === "ours" ? flags : [],
+                                 params: fw === "ours" ? { g_sig_turn: 0.03 } : {},  // the benchmark's setting
                                  matcher: $("#matcher").value, solver: $("#solver").value,
                                  detectors: [...$("#detectors").querySelectorAll("input:checked")].map((i) => i.value),
                                  label: $("#label").value || "run", segments: $("#segments").value.trim(),
@@ -494,6 +495,9 @@ function renderCad() {
   }).join("");
   for (const i of $("#cadlayers").querySelectorAll("input[data-cadlayer]")) i.onchange = () => cadShow({ layers: { [i.dataset.cadlayer]: i.checked } });
   $("#cadrunvis").checked = !c.hide_run;
+  const lv = c.live || {};
+  $("#cadlive").checked = !!lv.on;
+  $("#cadlivemsg").textContent = lv.on ? `${lv.updates || 0} updates · ${lv.poses || 0} poses${lv.error ? " · " + lv.error : ""}` : "";
   $("#cadstats").innerHTML = `
     <tr><td>point map</td><td>${st.points.toLocaleString()} points · ${st.points_MB} MB</td></tr>
     <tr><td>CAD map</td><td><b>${st.walls} walls</b>, ${fmt(st.length_m, 0)} m${st.arcs ? `, ${st.arcs} arcs` : ""} · ${st.cad_kB} kB</td></tr>
@@ -515,6 +519,11 @@ $("#cadbuild").onclick = async () => {
   } catch (e) { $("#cadmsg").textContent = ""; err(e); }
   $("#cadbuild").disabled = false;
 };
+function cadOpts() {
+  return { chunk: $("#cadchunk").checked, chunk_m: Number($("#cadchunkm").value), constraints: $("#cadcons").checked,
+           corner: $("#cadcorner").checked, arcs: $("#cadarcs").checked };
+}
+$("#cadlive").onchange = (e) => vw.api("/api/cad/live", { on: e.target.checked, ...cadOpts() }).catch(err);
 $("#cadrunvis").onchange = (e) => cadShow({ hide_run: !e.target.checked });
 for (const b of document.querySelectorAll("button[data-cadpreset]")) {
   b.onclick = () => {
