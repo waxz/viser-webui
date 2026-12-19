@@ -12,6 +12,7 @@
   <button data-tab="perf" title="cycle time, real-time budget, lag and speed">Performance</button>
   <button data-tab="loops" title="every loop event; the interactive editor (accept, reject, pair, manual loops)">Loop closure <span class="vw-count" id="nloops">0</span></button>
   <button data-tab="map">Map</button>
+  <button data-tab="cad" title="the run's CAD map: walls by computer vision refined by the points, CAD constraints, doors, point labels">CAD</button>
   <button data-tab="gpu" title="offline jobs on a finished run, on the GPU: exhaustive loop search and a robust pose graph">GPU</button>
 </nav>
 
@@ -128,6 +129,29 @@
       <button data-v="out">not in graph</button></span></div>
     <div class="vw-scroll"><table class="vw-table" id="looptab"><thead><tr><th class="l">outcome</th><th class="l">trigger</th><th>scan</th><th>time s</th>
       <th>corr cm</th><th>d&theta; &deg;</th><th>graph</th></tr></thead><tbody></tbody></table></div></div>
+</section>
+
+<section class="vw-pane" id="tab-cad">
+  <div class="vw-card"><h3>CAD map <span class="vw-right vw-hint">of the shown run (cad_cv)</span></h3>
+    <div class="vw-hint">Walls found by computer vision on the free space and hits, refined by the point cloud, with CAD
+      constraints (parallel, perpendicular, collinear walls joined into virtual lines through doors). Every point is
+      labelled; none is deleted.</div>
+    <div class="vw-row"><label class="vw-switch" title="walls extracted per stretch of path and merged across stretches"><input type="checkbox" id="cadchunk"> per stretch</label>
+      <input id="cadchunkm" type="number" value="15" min="3" max="100" style="width: 56px"> m</div>
+    <div class="vw-row"><label class="vw-switch" title="parallel, perpendicular, virtual lines, gaps"><input type="checkbox" id="cadcons" checked> constraints</label>
+      <label class="vw-switch" title="points at corners left out of wall fits"><input type="checkbox" id="cadcorner" checked> corner exclusion</label>
+      <label class="vw-switch" title="circular arcs (opt-in)"><input type="checkbox" id="cadarcs"> arcs</label></div>
+    <div class="vw-row"><button class="vw-btn primary" id="cadbuild">Build CAD map</button><span class="vw-hint" id="cadmsg"></span></div>
+  </div>
+  <div class="vw-card" id="cadlayerscard" style="display: none"><h3>Layers</h3>
+    <div id="cadlayers"></div>
+    <div class="vw-row"><label class="vw-switch" title="the run's own map, trajectory and loops"><input type="checkbox" id="cadrunvis" checked> the run's own view</label></div>
+    <div class="vw-row"><button class="vw-btn small" data-cadpreset="plan">Plan only</button><button class="vw-btn small" data-cadpreset="labels">Points by label</button>
+      <button class="vw-btn small" data-cadpreset="all">All</button><button class="vw-btn small ghost" id="cadhide">Close</button></div>
+    <div class="vw-row"><a class="vw-btn small" href="/api/cad/download?kind=dxf" download>DXF</a><a class="vw-btn small" href="/api/cad/download?kind=svg" download>SVG</a>
+      <a class="vw-btn small ghost" href="/api/cad/download?kind=json" download>JSON</a></div>
+  </div>
+  <div class="vw-card" id="cadstatscard" style="display: none"><h3>CAD map vs point map</h3><table class="vw-kv" id="cadstats"></table></div>
 </section>
 
 <section class="vw-pane" id="tab-gpu">

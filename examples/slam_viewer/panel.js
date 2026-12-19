@@ -125,6 +125,8 @@ $("#rpexport").onclick = async () => {
 let lastGpuKey = "";
 vw.on("state", (s) => {
   S = s; controls();
+  const ck = JSON.stringify(s.cad || null);
+  if (ck !== lastCadKey) { lastCadKey = ck; renderCad(); }
   const gk = JSON.stringify(s.gpu || null);
   if (gk !== lastGpuKey) { lastGpuKey = gk; renderGpuCompare(); }
   if (s.replay > 0) {
@@ -473,6 +475,56 @@ for (const b of document.querySelectorAll("#gpucmp button[data-preset]")) {
   };
 }
 $("#gpuhide").onclick = () => vw.api("/api/gpu/show", { on: false }).then(() => { if (S) S.gpu = null; renderGpuCompare(); refreshGpuJobs(); }, err);
+
+// ---- CAD: the run's CAD map (cad_cv) --------------------------------------------------------------------------------
+const CADL = { walls: ["#7c3aed", "walls"], arcs: ["#16a34a", "arcs"], doors: ["#16a34a", "doors"], openings: ["#86efac", "openings"],
+  occludeds: ["#9ca3af", "occluded gaps"], blockeds: ["#f59e0b", "blocked gaps"], pts_structure: ["#9ca3af", "points: structure"],
+  pts_clutter: ["#f59e0b", "points: clutter"], pts_transient: ["#ef4444", "points: transient"], pts_other: ["#93c5fd", "points: other"] };
+let lastCadKey = "";
+function renderCad() {
+  const c = S && S.cad;
+  $("#cadlayerscard").style.display = c ? "" : "none";
+  $("#cadstatscard").style.display = c ? "" : "none";
+  if (!c) return;
+  const st = c.stats, g = st.gaps || {};
+  $("#cadlayers").innerHTML = Object.entries(CADL).map(([k, [col, label]]) => {
+    const n = k.startsWith("pts_") ? ` <span class="vw-hint">${fmt(st.labels_pct[k.slice(4)], 1)} %</span>` : "";
+    return `<label class="vw-switch" style="display: block"><input type="checkbox" data-cadlayer="${k}" ${c.layers[k] ? "checked" : ""}>
+      <span style="display: inline-block; width: 18px; height: 4px; background: ${col}; vertical-align: middle; margin-right: 6px"></span>${label}${n}</label>`;
+  }).join("");
+  for (const i of $("#cadlayers").querySelectorAll("input[data-cadlayer]")) i.onchange = () => cadShow({ layers: { [i.dataset.cadlayer]: i.checked } });
+  $("#cadrunvis").checked = !c.hide_run;
+  $("#cadstats").innerHTML = `
+    <tr><td>point map</td><td>${st.points.toLocaleString()} points · ${st.points_MB} MB</td></tr>
+    <tr><td>CAD map</td><td><b>${st.walls} walls</b>, ${fmt(st.length_m, 0)} m${st.arcs ? `, ${st.arcs} arcs` : ""} · ${st.cad_kB} kB</td></tr>
+    <tr><td>smaller by</td><td><b>${Math.round(st.points_MB * 1000 / Math.max(st.cad_kB, 1e-6)).toLocaleString()}×</b></td></tr>
+    <tr><td>points on a wall</td><td>${fmt(st.labels_pct.structure, 1)} % (clutter ${fmt(st.labels_pct.clutter, 1)} %, transient ${fmt(st.labels_pct.transient, 1)} %)</td></tr>
+    <tr><td>directions</td><td>${st.directions} (${st.perpendicular_pairs} perpendicular pairs)</td></tr>
+    <tr><td>virtual lines</td><td>${st.virtual_lines}</td></tr>
+    <tr><td>gaps</td><td>doors ${g.door ?? 0} · openings ${g.opening ?? 0} · occluded ${g.occluded ?? 0} · blocked ${g.blocked ?? 0}</td></tr>
+    <tr><td>corners snapped</td><td>${st.snapped_ends ?? "–"}</td></tr>
+    <tr><td>time</td><td>${st.elapsed_s} s${st.chunks ? ` · ${st.chunks} stretches` : ""}</td></tr>`;
+}
+function cadShow(extra) { vw.api("/api/cad/show", extra).then((r) => { if (S) S.cad = r.cad; renderCad(); }, err); }
+$("#cadbuild").onclick = async () => {
+  $("#cadmsg").textContent = "building…"; $("#cadbuild").disabled = true;
+  try {
+    const r = await vw.api("/api/cad/build", { chunk: $("#cadchunk").checked, chunk_m: Number($("#cadchunkm").value),
+      constraints: $("#cadcons").checked, corner: $("#cadcorner").checked, arcs: $("#cadarcs").checked });
+    if (S) S.cad = r.cad; renderCad(); $("#cadmsg").textContent = "";
+  } catch (e) { $("#cadmsg").textContent = ""; err(e); }
+  $("#cadbuild").disabled = false;
+};
+$("#cadrunvis").onchange = (e) => cadShow({ hide_run: !e.target.checked });
+for (const b of document.querySelectorAll("button[data-cadpreset]")) {
+  b.onclick = () => {
+    const p = b.dataset.cadpreset, L = {};
+    for (const k of Object.keys(CADL)) L[k] = p === "all" ? true : p === "plan" ? !k.startsWith("pts_") && k !== "occludeds" && k !== "blockeds" : k.startsWith("pts_") || k === "walls";
+    cadShow({ layers: L, hide_run: p !== "all" });
+  };
+}
+$("#cadhide").onclick = () => cadShow({ on: false });
+(async () => { try { const i = await vw.api("/api/cad/info"); if (!i.available) { $("#cadbuild").disabled = true; $("#cadmsg").textContent = i.why; } } catch { /* */ } })();
 
 (async function init() {
   S = await vw.api("/api/state");

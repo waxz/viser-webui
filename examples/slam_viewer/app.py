@@ -15,6 +15,7 @@ viewer's run manager (--slam-viewer: the folder with its server.py).
 from __future__ import annotations
 
 import argparse
+import subprocess
 import importlib.util
 import json
 import math
@@ -27,6 +28,7 @@ import numpy as np
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from cad_map import LABELS as CAD_LABELS, CadMap  # noqa: E402
 from gpu_jobs import GpuJobs  # noqa: E402
 from loop_editor import Editor  # noqa: E402
 from viser_webui import ApiError, File, PerfMonitor, Views, WebUI  # noqa: E402
@@ -42,6 +44,16 @@ GPU_LAYERS_DEFAULT = {
     "loops": ("loops_out", (147, 51, 234), "links", 0.09, False),
 }
 GPU_LAYERS = {k: v[:4] for k, v in GPU_LAYERS_DEFAULT.items()}
+# the CAD map's layers: name -> (colour, kind, height); shown by default
+CAD_LAYERS = {
+    "walls": ((124, 58, 237), "segs", 0.10), "arcs": ((22, 163, 74), "segs", 0.10),
+    "doors": ((22, 163, 74), "segs", 0.11), "openings": ((134, 239, 172), "segs", 0.11),
+    "occludeds": ((156, 163, 175), "segs", 0.11), "blockeds": ((245, 158, 11), "segs", 0.11),
+    "pts_structure": ((156, 163, 175), "pts", 0.0), "pts_clutter": ((245, 158, 11), "pts", 0.01),
+    "pts_transient": ((239, 68, 68), "pts", 0.02), "pts_other": ((147, 197, 253), "pts", 0.0),
+}
+CAD_DEFAULT_ON = {"walls": True, "arcs": True, "doors": True, "openings": True, "occludeds": False, "blockeds": False,
+                  "pts_structure": False, "pts_clutter": True, "pts_transient": True, "pts_other": False}
 KINDS = {"ok": ((22, 163, 74), "accepted"), "degen": ((8, 145, 178), "corridor match"), "held": ((217, 119, 6), "held (big)"),
          "big": ((220, 38, 38), "confirmed big"), "nb": ((156, 163, 175), "rejected: neighbourhood"),
          "degen_big": ((147, 51, 234), "corridor: too big")}
@@ -88,9 +100,11 @@ class Feed:
         self.sm_origin: dict[int, int] = {}  # submap -> its origin keyframe (the pose graph's node)
         self.sm_op: dict[int, tuple] = {}  # submap -> its origin pose when it was sent (until a pose list has it)
         self.overlay: dict = {"walls": None, "true_walls": None, "metrics": None,  # extracted walls (map frame)
-                              "gpu": None, "gpu_job": None}  # a GPU job's comparison (the run's frame)
+                              "gpu": None, "gpu_job": None,  # a GPU job's comparison (the run's frame)
+                              "cad": None}  # the run's CAD map (cad_cv): walls, gaps, labelled points
         self.previewing = False  # a simulator environment shown alone (the run's map hidden)
         self.gpu_hide_run = False  # a GPU job's comparison shown alone (the run's own map and trajectory hidden)
+        self.cad_hide_run = False  # the CAD map shown alone
         self.sm_free: dict[int, np.ndarray] = {}  # submap -> its clear area (--free-space: cells seen through, 20 cm)
         self.start_params: dict = {}
         self.poses: list[tuple[float, float, float]] = []
@@ -347,7 +361,7 @@ class Feed:
                                                      axes_length=1.2, axes_radius=0.06)
             elif "robot" in self.handles:
                 self.handles.pop("robot").remove()
-            if self.previewing or getattr(self, "gpu_hide_run", False):
+            if self.previewing or getattr(self, "gpu_hide_run", False) or getattr(self, "cad_hide_run", False):
                 self._set_run_visible(False)
 
     def _draw_loops(self):
@@ -419,10 +433,27 @@ class Feed:
     def draw_overlay(self):
         sc = self.ui.scene
         with self.lock:
-            for k in ("walls", "walls_thick", "true_walls") + tuple(f"gpu_{k}" for k in GPU_LAYERS):
+            for k in ("walls", "walls_thick", "true_walls") + tuple(f"gpu_{k}" for k in GPU_LAYERS) + tuple(f"cad_{k}" for k in CAD_LAYERS):
                 if k in self.handles:
                     self.handles.pop(k).remove()
             o = self.overlay
+            cad = o.get("cad")
+            if cad:
+                on, ps = cad["layers"], self.display.get("point_size", 0.06)
+                for k, (col, kind, z) in CAD_LAYERS.items():
+                    if not on.get(k):
+                        continue
+                    a = cad["geom"].get(k)
+                    if a is None or len(a) == 0:
+                        continue
+                    if kind == "segs":
+                        P = np.concatenate([a, np.full(a.shape[:2] + (1,), z)], -1).astype(np.float32)
+                        self.handles[f"cad_{k}"] = sc.add_line_segments(f"/overlay/cad/{k}", points=P, colors=col,
+                                                                        thickness=4.0 if k in ("walls", "doors") else 2.0,
+                                                                        thickness_units="screen")
+                    else:
+                        P = np.c_[a, np.full(len(a), z)].astype(np.float32)
+                        self.handles[f"cad_{k}"] = sc.add_point_cloud(f"/overlay/cad/{k}", points=P, colors=col, point_size=ps)
             g = o.get("gpu")
             if g:
                 D, on, ps = g["data"], g["layers"], self.display.get("point_size", 0.06)
@@ -483,9 +514,58 @@ class Feed:
                 "have": {k: bool(D.get(v[0]) is not None and len(D.get(v[0])) > 0) for k, v in GPU_LAYERS.items()},
                 "points": {k: int(len(D[v[0]])) for k, v in GPU_LAYERS.items() if v[2] == "cloud" and D.get(v[0]) is not None}}
 
+    def set_cad(self, res: dict | None, layers: dict | None = None, hide_run: bool | None = None):
+        """The run's CAD map over the run: walls, the virtual lines' gaps by type, the points by label."""
+        with self.lock:
+            if res is not None:
+                J, P, L = res["json"], res["pts"], res["labels"]
+                g = {"walls": np.array([[w["p0"], w["p1"]] for w in J["walls"]], float).reshape(-1, 2, 2)}
+                for typ in ("door", "opening", "occluded", "blocked"):
+                    segs = []
+                    for v in J.get("virtual_lines", []):
+                        t = np.radians(v["theta_deg"]); dk = np.array([np.cos(t), np.sin(t)]); nk = np.array([np.sin(t), -np.cos(t)])
+                        for gp in v["gaps"]:
+                            if gp["type"] == typ:
+                                segs.append([nk * v["rho"] + dk * gp["u0"], nk * v["rho"] + dk * gp["u1"]])
+                    g[typ + "s"] = np.array(segs, float).reshape(-1, 2, 2)
+                arcs = []
+                for a in J.get("arcs", []):
+                    t = np.radians(np.linspace(a["a0"], a["a1"], 24)); xy = np.c_[a["c"][0] + a["r"] * np.cos(t), a["c"][1] + a["r"] * np.sin(t)]
+                    arcs += [[xy[i], xy[i + 1]] for i in range(len(xy) - 1)]
+                g["arcs"] = np.array(arcs, float).reshape(-1, 2, 2)
+                step = max(1, len(P) // 300000)
+                for k, lab in enumerate(CAD_LABELS):
+                    g["pts_" + lab] = P[::step][L[::step] == k]
+                old = self.overlay.get("cad")
+                on = dict(old["layers"]) if old else {k: v for k, v in CAD_DEFAULT_ON.items()}
+                self.overlay["cad"] = {"geom": g, "layers": on, "json": J,
+                                       "counts": {lab: int((L == k).sum()) for k, lab in enumerate(CAD_LABELS)}}
+            cad = self.overlay.get("cad")
+            if cad and layers:
+                cad["layers"].update({k: bool(v) for k, v in layers.items() if k in CAD_LAYERS})
+            if hide_run is not None:
+                self.cad_hide_run = bool(hide_run)
+                self._set_run_visible(not self.cad_hide_run and not self.previewing)
+        self.draw_overlay()
+
+    def cad_state(self):
+        cad = self.overlay.get("cad")
+        if not cad:
+            return None
+        J = cad["json"]
+        n = max(1, sum(cad["counts"].values()))
+        return {"layers": cad["layers"], "hide_run": self.cad_hide_run,
+                "stats": {"walls": len(J["walls"]), "length_m": J.get("length_m"), "arcs": len(J.get("arcs", [])),
+                          "directions": len(J.get("directions_deg", [])), "perpendicular_pairs": J.get("perpendicular_pairs"),
+                          "virtual_lines": len(J.get("virtual_lines", [])), "gaps": J.get("gaps"),
+                          "snapped_ends": J.get("snapped_ends"), "chunks": J.get("chunks"),
+                          "labels_pct": {k: round(100 * v / n, 1) for k, v in cad["counts"].items()},
+                          "points": n, "points_MB": round(n * 8 / 1e6, 2), "cad_kB": round(len(J["walls"]) * 16 / 1e3, 2),
+                          "elapsed_s": round(J.get("_elapsed_s", 0), 2), "options": J.get("_options")}}
+
     def _set_run_visible(self, v: bool):
         for k, h in list(self.handles.items()) + [(f"sm{i}", f) for i, f in self.frames.items()]:
-            if not k.startswith(("env_", "gpu_", "walls", "true_walls")):
+            if not k.startswith(("env_", "gpu_", "cad_", "walls", "true_walls")):
                 try:
                     h.visible = v
                 except Exception:  # noqa: BLE001  a removed handle
@@ -565,7 +645,7 @@ class Feed:
                     "prog": {k: e[k] for k in ("i", "t", "el", "x", "y", "th")} if e else None,
                     "stats": {k: v for k, v in self.stats.items() if k != "e"}, "submaps": len(self.sm),
                     "loops": len(self.loops), "sel": self.sel, "size": self.map_size(), "display": self.display,
-                    "gpu_job": self.overlay.get("gpu_job"), "gpu": self.gpu_state()}
+                    "gpu_job": self.overlay.get("gpu_job"), "gpu": self.gpu_state(), "cad": self.cad_state()}
 
 
     def params(self):
@@ -608,6 +688,7 @@ def main():
     ap.add_argument("--mem", default="8G")
     ap.add_argument("--gpu-python", default=str(Path.home() / ".venv-robot/bin/python"),
                     help="a Python with PyTorch (CUDA) for the offline GPU jobs")
+    ap.add_argument("--cad-cv", default=None, help="slam-dev's cad_cv (default: <slam-viewer>/../cpp_frontend/build/cad_cv)")
     ap.add_argument("--gpu-script", default=None,
                     help="the GPU loop search (default: <slam-viewer>/../scripts/bench/gpu_loop_search.py)")
     a = ap.parse_args()
@@ -636,6 +717,7 @@ def main():
 
     feed.on_first_map = frame_new
     editor = Editor(ui, feed, runs, mod)
+    cadm = CadMap(runs, mod, Path(a.cad_cv) if a.cad_cv else Path(a.slam_viewer).resolve().parent / "cpp_frontend/build/cad_cv")
     gpu = GpuJobs(runs, mod, a.gpu_python,
                   Path(a.gpu_script) if a.gpu_script else Path(a.slam_viewer).resolve().parent / "scripts/bench/gpu_loop_search.py")
 
@@ -756,6 +838,38 @@ def main():
         return File(p, f"{feed.run}-walls.{kind}", {"dxf": "application/dxf", "svg": "image/svg+xml", "json": "application/json"}[kind])
 
     # ---- offline GPU jobs on finished runs ---------------------------------------------------------------------------
+    # ---- the CAD map of the shown run --------------------------------------------------------------------------------
+    ui.get("/api/cad/info")(wrap(lambda q: cadm.info()))
+
+    @ui.post("/api/cad/build")
+    def cad_build(b):
+        try:
+            res = cadm.build(feed.run or "", b)
+        except (ValueError, RuntimeError, subprocess.TimeoutExpired) as e:
+            raise ApiError(str(e)) from None
+        feed.set_cad(res, hide_run=bool(b.get("hide_run", False)))
+        return {"cad": feed.cad_state()}
+
+    @ui.post("/api/cad/show")
+    def cad_show(b):
+        if not b.get("on", True):
+            feed.set_cad(None, hide_run=False)
+            with feed.lock:
+                feed.overlay["cad"] = None
+            feed.draw_overlay()
+            return {"cad": None}
+        feed.set_cad(None, b.get("layers"), b.get("hide_run"))
+        return {"cad": feed.cad_state()}
+
+    @ui.get("/api/cad/download")
+    def cad_download(q):
+        try:
+            p = cadm.file(feed.run or "", str(q.get("kind", "dxf")))
+        except ValueError as e:
+            raise ApiError(str(e)) from None
+        kind = p.suffix[1:]
+        return File(p, f"{feed.run}-cad.{kind}", {"dxf": "application/dxf", "svg": "image/svg+xml", "json": "application/json"}[kind])
+
     ui.get("/api/gpu/info")(wrap(lambda q: gpu.info()))
     ui.get("/api/gpu/jobs")(wrap(lambda q: gpu.list(str(q.get("run", "")) or None)))
     ui.post("/api/gpu/start")(wrap(lambda b: gpu.start(b)))
