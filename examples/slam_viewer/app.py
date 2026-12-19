@@ -105,7 +105,6 @@ class Feed:
         self.previewing = False  # a simulator environment shown alone (the run's map hidden)
         self.gpu_hide_run = False  # a GPU job's comparison shown alone (the run's own map and trajectory hidden)
         self.cad_hide_run = False  # the CAD map shown alone
-        self.live_traj: list[tuple[float, float, float, float]] = []  # (t, x, y, heading) of each progress event: a live CAD map
         self.sm_free: dict[int, np.ndarray] = {}  # submap -> its clear area (--free-space: cells seen through, 20 cm)
         self.start_params: dict = {}
         self.poses: list[tuple[float, float, float]] = []
@@ -242,8 +241,6 @@ class Feed:
                 self.display["show"]["ok"] = True
         elif k == "prog":
             self.last = e
-            if all(q in e for q in ("t", "x", "y", "th")):
-                self.live_traj.append((float(e["t"]), float(e["x"]), float(e["y"]), float(e["th"])))
             if e.get("scan"):
                 p = np.asarray(e["scan"], np.float32).reshape(-1, 2) / 100.0
                 self.scan = np.c_[p, np.zeros(len(p), np.float32)]
@@ -557,7 +554,7 @@ class Feed:
             return None
         J = cad["json"]
         n = max(1, sum(cad["counts"].values()))
-        return {"layers": cad["layers"], "hide_run": self.cad_hide_run, "live": getattr(self, "cad_live_info", None),
+        return {"layers": cad["layers"], "hide_run": self.cad_hide_run,
                 "stats": {"walls": len(J["walls"]), "length_m": J.get("length_m"), "arcs": len(J.get("arcs", [])),
                           "directions": len(J.get("directions_deg", [])), "perpendicular_pairs": J.get("perpendicular_pairs"),
                           "virtual_lines": len(J.get("virtual_lines", [])), "gaps": J.get("gaps"),
@@ -864,43 +861,6 @@ def main():
         feed.set_cad(None, b.get("layers"), b.get("hide_run"))
         return {"cad": feed.cad_state()}
 
-    # live: the CAD map rebuilt from the poses so far while SLAM runs or a run replays
-    cad_live = {"on": False, "opts": {}, "t_last": 0.0, "n_last": 0, "interval": 3.0, "updates": 0, "error": None}
-
-    def publish_live_info():
-        feed.cad_live_info = {"on": cad_live["on"], "updates": cad_live["updates"], "poses": len(feed.live_traj),
-                              "error": cad_live["error"]}
-
-    @ui.post("/api/cad/live")
-    def cad_live_set(b):
-        cad_live["on"] = bool(b.get("on", False))
-        cad_live["opts"] = {k: b.get(k) for k in ("chunk", "chunk_m", "constraints", "corner", "arcs")}
-        cad_live.update(t_last=0.0, n_last=0, error=None)
-        publish_live_info()
-        return {"live": feed.cad_live_info}
-
-    def cad_live_loop():
-        while True:
-            time.sleep(1.0)
-            if not cad_live["on"] or not feed.run or feed.run.startswith("record:"):
-                continue
-            rows = list(feed.live_traj)
-            publish_live_info()
-            if len(rows) < 20 or len(rows) - cad_live["n_last"] < 10 or time.time() - cad_live["t_last"] < cad_live["interval"]:
-                continue
-            try:
-                res = cadm.build(feed.run, cad_live["opts"], traj_rows=rows)
-            except Exception as e:  # noqa: BLE001
-                cad_live["error"] = str(e)[:200]
-                cad_live["t_last"] = time.time()
-                continue
-            feed.set_cad(res)
-            el = float(res["json"].get("_elapsed_s", 1.0))
-            cad_live.update(t_last=time.time(), n_last=len(rows), interval=max(3.0, 2 * el), error=None)
-            cad_live["updates"] += 1
-            publish_live_info()
-
-    threading.Thread(target=cad_live_loop, daemon=True).start()
 
     @ui.get("/api/cad/download")
     def cad_download(q):

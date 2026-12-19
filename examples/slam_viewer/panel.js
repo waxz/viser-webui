@@ -495,9 +495,6 @@ function renderCad() {
   }).join("");
   for (const i of $("#cadlayers").querySelectorAll("input[data-cadlayer]")) i.onchange = () => cadShow({ layers: { [i.dataset.cadlayer]: i.checked } });
   $("#cadrunvis").checked = !c.hide_run;
-  const lv = c.live || {};
-  $("#cadlive").checked = !!lv.on;
-  $("#cadlivemsg").textContent = lv.on ? `${lv.updates || 0} updates · ${lv.poses || 0} poses${lv.error ? " · " + lv.error : ""}` : "";
   $("#cadstats").innerHTML = `
     <tr><td>point map</td><td>${st.points.toLocaleString()} points · ${st.points_MB} MB</td></tr>
     <tr><td>CAD map</td><td><b>${st.walls} walls</b>, ${fmt(st.length_m, 0)} m${st.arcs ? `, ${st.arcs} arcs` : ""} · ${st.cad_kB} kB</td></tr>
@@ -513,8 +510,7 @@ function cadShow(extra) { vw.api("/api/cad/show", extra).then((r) => { if (S) S.
 $("#cadbuild").onclick = async () => {
   $("#cadmsg").textContent = "building…"; $("#cadbuild").disabled = true;
   try {
-    const r = await vw.api("/api/cad/build", { chunk: $("#cadchunk").checked, chunk_m: Number($("#cadchunkm").value),
-      constraints: $("#cadcons").checked, corner: $("#cadcorner").checked, arcs: $("#cadarcs").checked });
+    const r = await vw.api("/api/cad/build", cadOpts());
     if (S) S.cad = r.cad; renderCad(); $("#cadmsg").textContent = "";
   } catch (e) { $("#cadmsg").textContent = ""; err(e); }
   $("#cadbuild").disabled = false;
@@ -523,7 +519,6 @@ function cadOpts() {
   return { chunk: $("#cadchunk").checked, chunk_m: Number($("#cadchunkm").value), constraints: $("#cadcons").checked,
            corner: $("#cadcorner").checked, arcs: $("#cadarcs").checked };
 }
-$("#cadlive").onchange = (e) => vw.api("/api/cad/live", { on: e.target.checked, ...cadOpts() }).catch(err);
 $("#cadrunvis").onchange = (e) => cadShow({ hide_run: !e.target.checked });
 for (const b of document.querySelectorAll("button[data-cadpreset]")) {
   b.onclick = () => {
