@@ -211,15 +211,19 @@
       <span class="vw-seg vw-fill" id="mxtype"><button data-v="both" class="on">both</button><button data-v="points">point cloud</button><button data-v="grid">grid</button></span>
       <label for="mxvoxel" title="the point cloud's voxel filter: one point (the centroid) per voxel">voxel (m)</label>
       <input id="mxvoxel" type="number" step="0.01" min="0.01" max="1" value="0.05">
+      <label for="mxvmin" title="a voxel is kept when it holds at least this many hits (isolated returns are noise); the same filter makes the point cloud and the grid's walls">min hits / voxel</label>
+      <input id="mxvmin" type="number" step="1" min="1" max="50" value="2">
       <label for="mxres" title="the occupancy grid's cell size">grid cell (m)</label>
       <input id="mxres" type="number" step="0.01" min="0.01" max="1" value="0.05">
-      <label title="the exported frame's origin as a pose in the SLAM frame (which starts at the first scan): x, y in m, yaw in degrees">origin x, y, yaw</label>
+      <label title="the exported frame's origin as a pose in the SLAM frame (which starts at the first scan): x, y in m, yaw in degrees. The export moves the map there first: this pose becomes (0, 0, 0)">origin x, y, yaw</label>
       <span class="vw-row" style="margin: 0; flex-wrap: nowrap"><input id="mxox" type="number" step="0.1" value="0" style="width: 33%">
         <input id="mxoy" type="number" step="0.1" value="0" style="width: 33%"><input id="mxoyaw" type="number" step="1" value="0" style="width: 33%"></span>
     </div>
-    <div class="vw-grid2">
-      <label class="vw-switch" title="rotate the map so that the dominant wall direction lies along x (estimated from the walls, modulo 90 degrees)"><input type="checkbox" id="mxalign" checked> align to axes</label>
-      <label class="vw-switch" title="put the exported frame's origin at the map's lower-left corner (all coordinates positive)"><input type="checkbox" id="mxcorner"> origin at corner</label>
+    <div class="vw-row">
+      <label class="vw-switch" title="a handle in the 3D view at the origin: drag its arrows to move it, its ring to turn it (x, y, yaw)"><input type="checkbox" id="mxedit"> edit in 3D</label>
+      <button class="vw-btn small" id="mxalign" title="turn the origin's yaw onto the dominant wall direction (from the walls, modulo 90 degrees)">align to walls</button>
+      <button class="vw-btn small" id="mxcorner" title="move the origin to the map's lower-left corner in the current orientation (all coordinates positive)">origin at corner</button>
+      <button class="vw-btn small ghost" id="mxreset" title="the SLAM frame's origin: 0, 0, 0">reset</button>
     </div>
     <div class="vw-row"><button class="vw-btn primary" id="mxrun">Export map</button><span class="vw-hint" id="mxmsg"></span></div>
     <div id="mxresult" style="display: none">

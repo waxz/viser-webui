@@ -5,8 +5,11 @@ Each export is kept with the run (<run>/map_export/<time>/), with a zip of all i
 """
 from __future__ import annotations
 
+import importlib.util
 import json
+import math
 import subprocess
+import threading
 import sys
 import time
 from pathlib import Path
@@ -20,6 +23,19 @@ TYPES = {"map_export.zip": "application/zip", "map.pcd": "application/octet-stre
 class MapExporter:
     def __init__(self, runs, mod, script: Path):
         self.runs, self.mod, self.script = runs, mod, Path(script)
+        self._me = None  # the exporter module (suggest() runs in-process)
+
+    def _module(self):
+        if self._me is None:
+            spec = importlib.util.spec_from_file_location("slam_map_export", self.script)
+            self._me = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(self._me)
+        return self._me
+
+    def suggest(self, rid: str, what: str, origin) -> dict:
+        """An origin pose for the editor: "align" turns the yaw onto the walls, "corner" moves to the lower-left."""
+        _, scans, traj = self._inputs(rid)
+        return self._module().suggest(str(scans), str(traj), what, tuple(float(v) for v in origin[:3]))
 
     def info(self) -> dict:
         ok = self.script.exists()
@@ -47,8 +63,9 @@ class MapExporter:
         res = min(1.0, max(0.01, float(b.get("grid_res", 0.05))))
         ox, oy, oyaw = (float(v) for v in (b.get("origin") or [0, 0, 0])[:3])
         out = run / "map_export" / time.strftime("%Y%m%d-%H%M%S")
+        vmin = max(1, min(50, int(b.get("voxel_min", 2))))
         cmd = [sys.executable, str(self.script), str(scans), str(traj), str(out), "--type", kind, "--voxel", f"{voxel:g}",
-               "--grid-res", f"{res:g}", "--origin", f"{ox:g}", f"{oy:g}", f"{oyaw:g}", "--zip"]
+               "--voxel-min", str(vmin), "--grid-res", f"{res:g}", "--origin", f"{ox:.6f}", f"{oy:.6f}", f"{oyaw:.6f}", "--zip"]
         if b.get("align"):
             cmd.append("--align-axes")
         if b.get("corner"):
@@ -78,3 +95,53 @@ class MapExporter:
         if not p.exists():
             raise ValueError("no such file: export the map first")
         return p, TYPES[name]
+
+
+class OriginEditor:
+    """The exported frame's origin as a gizmo in the 3D view (x, y and yaw: the other axes are locked). Dragging it
+    publishes "mx-origin" {x, y, yaw_deg} to the panel; set() moves it from the panel's fields."""
+
+    def __init__(self, ui):
+        self.ui, self.handle, self.lock = ui, None, threading.Lock()
+        self.pose = {"x": 0.0, "y": 0.0, "yaw_deg": 0.0}
+        self.editing = False
+
+    def state(self) -> dict:
+        return {**self.pose, "edit": self.editing}
+
+    def _quat(self):
+        h = math.radians(self.pose["yaw_deg"]) / 2
+        return (math.cos(h), 0.0, 0.0, math.sin(h))
+
+    def show(self, on: bool):
+        with self.lock:
+            self.editing = bool(on)
+            if not on:
+                if self.handle is not None:
+                    self.handle.remove()
+                    self.handle = None
+                return
+            if self.handle is None:
+                self.handle = self.ui.scene.add_transform_controls(
+                    "/map_export_origin", scale=4.0, line_width=4.0, depth_test=False,
+                    translation_limits=((-1e4, 1e4), (-1e4, 1e4), (0.05, 0.05)),
+                    rotation_limits=((0.0, 0.0), (0.0, 0.0), (-1e4, 1e4)),
+                    position=(self.pose["x"], self.pose["y"], 0.05), wxyz=self._quat())
+                self.handle.on_update(self._dragged)
+
+    def _dragged(self, _ev=None):
+        h = self.handle
+        if h is None:
+            return
+        w, x, y, z = (float(v) for v in h.wxyz)
+        self.pose = {"x": float(h.position[0]), "y": float(h.position[1]),
+                     "yaw_deg": math.degrees(math.atan2(2 * (w * z + x * y), 1 - 2 * (y * y + z * z)))}
+        self.ui.publish("mx-origin", self.state())
+
+    def set(self, x: float, y: float, yaw_deg: float):
+        with self.lock:
+            self.pose = {"x": float(x), "y": float(y), "yaw_deg": float(yaw_deg)}
+            if self.handle is not None:
+                self.handle.position = (self.pose["x"], self.pose["y"], 0.05)
+                self.handle.wxyz = self._quat()
+        return self.state()

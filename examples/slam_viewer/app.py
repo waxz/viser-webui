@@ -29,7 +29,7 @@ import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from cad_map import LABELS as CAD_LABELS, CadMap  # noqa: E402
-from map_exporter import MapExporter  # noqa: E402
+from map_exporter import MapExporter, OriginEditor  # noqa: E402
 from gpu_jobs import GpuJobs  # noqa: E402
 from loop_editor import Editor  # noqa: E402
 from viser_webui import ApiError, File, PerfMonitor, Views, WebUI  # noqa: E402
@@ -815,6 +815,7 @@ def main():
     editor = Editor(ui, feed, runs, mod)
     cadm = CadMap(runs, mod, Path(a.cad_cv) if a.cad_cv else Path(a.slam_viewer).resolve().parent / "cpp_frontend/build/cad_cv")
     mexp = MapExporter(runs, mod, Path(a.slam_viewer).resolve().parent / "scripts/map_export.py")
+    morigin = OriginEditor(ui)
     gpu = GpuJobs(runs, mod, a.gpu_python,
                   Path(a.gpu_script) if a.gpu_script else Path(a.slam_viewer).resolve().parent / "scripts/bench/gpu_loop_search.py")
 
@@ -936,7 +937,23 @@ def main():
 
     # ---- map export for localisation (point cloud / occupancy grid) of the shown run -----------------------------------
     ui.get("/api/mapexport/info")(wrap(lambda q: mexp.info()))
-    ui.get("/api/mapexport/last")(wrap(lambda q: {"result": mexp.latest(feed.run or "")}))
+    ui.get("/api/mapexport/last")(wrap(lambda q: {"result": mexp.latest(feed.run or ""), "origin": morigin.state()}))
+
+    @ui.post("/api/mapexport/origin")
+    def mapexport_origin(b):  # the origin from the panel's fields, and the 3D gizmo on / off
+        if "edit" in b:
+            morigin.show(bool(b["edit"]))
+        if all(k in b for k in ("x", "y", "yaw_deg")):
+            morigin.set(float(b["x"]), float(b["y"]), float(b["yaw_deg"]))
+        return {"origin": morigin.state()}
+
+    @ui.post("/api/mapexport/suggest")
+    def mapexport_suggest(b):  # "align": the yaw onto the walls; "corner": the position at the lower-left corner
+        try:
+            o = mexp.suggest(feed.run or "", str(b.get("what", "")), b.get("origin") or [0, 0, 0])
+        except ValueError as e:
+            raise ApiError(str(e)) from None
+        return {"origin": morigin.set(o["x"], o["y"], o["yaw_deg"])}
 
     @ui.post("/api/mapexport/run")
     def mapexport_run(b):

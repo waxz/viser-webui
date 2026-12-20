@@ -552,9 +552,8 @@ $("#cadhide").onclick = () => cadShow({ on: false });
 
 // ---- map export (Map tab): a point cloud and / or an occupancy grid of the shown run, for localisation ---------------
 function mxOpts() {
-  return { type: vw.seg($("#mxtype")), voxel: Number($("#mxvoxel").value), grid_res: Number($("#mxres").value),
-           origin: [Number($("#mxox").value), Number($("#mxoy").value), Number($("#mxoyaw").value)],
-           align: $("#mxalign").checked, corner: $("#mxcorner").checked };
+  return { type: vw.seg($("#mxtype")), voxel: Number($("#mxvoxel").value), voxel_min: Number($("#mxvmin").value),
+           grid_res: Number($("#mxres").value), origin: mxOrigin() };
 }
 const kb = (n) => (n > 1e6 ? (n / 1e6).toFixed(1) + " MB" : (n / 1e3).toFixed(0) + " kB");
 function renderMx(r) {
@@ -564,8 +563,7 @@ function renderMx(r) {
   const url = (name) => `/api/mapexport/download?id=${encodeURIComponent(r.id)}&name=${name}`;
   $("#mxpreview").src = url("preview.png") + "&t=" + r.id;
   const J = r.export, F = J.frame, rows = [["export", r.id], ["frame origin (in SLAM)", `${F.origin_in_slam.x.toFixed(2)}, ${F.origin_in_slam.y.toFixed(2)} m, ${F.origin_in_slam.yaw_deg.toFixed(1)}°`]];
-  if (F.align_axes) rows.push(["wall direction", `${F.dominant_direction_deg.toFixed(1)}° (aligned)`]);
-  if (J.points) rows.push(["point cloud", `${J.points.points.toLocaleString()} points (${J.points.voxel_m} m voxels, from ${J.points.raw_hits.toLocaleString()} hits)`]);
+  if (J.points) rows.push(["point cloud", `${J.points.points.toLocaleString()} points (${J.points.voxel_m} m voxels with ≥ ${J.points.voxel_min ?? 1} hits, from ${J.points.raw_hits.toLocaleString()} hits)`]);
   if (J.grid) rows.push(["grid", `${J.grid.width} × ${J.grid.height} cells at ${J.grid.resolution_m} m; origin ${J.grid.origin[0].toFixed(2)}, ${J.grid.origin[1].toFixed(2)}`]);
   rows.push(["time", `${J.elapsed_s} s`]);
   $("#mxstats").innerHTML = rows.map(([k, v]) => `<tr><td>${k}</td><td>${v}</td></tr>`).join("");
@@ -582,6 +580,26 @@ let mxRun = null;
 vw.on("state", (s) => {  // the shown run's latest export, when the run changes
   if (s.run === mxRun) return;
   mxRun = s.run;
-  vw.api("/api/mapexport/last").then((r) => renderMx(r.result), () => renderMx(null));
+  vw.api("/api/mapexport/last").then((r) => { renderMx(r.result); setOriginFields(r.origin); }, () => renderMx(null));
 });
 (async () => { try { const i = await vw.api("/api/mapexport/info"); if (!i.available) { $("#mxrun").disabled = true; $("#mxmsg").textContent = i.why; } } catch { /* */ } })();
+
+// the origin: the fields, the 3D handle (dragging it publishes "mx-origin"), the align / corner suggestions
+const mxOrigin = () => [Number($("#mxox").value), Number($("#mxoy").value), Number($("#mxoyaw").value)];
+function setOriginFields(o) {
+  if (!o) return;
+  $("#mxox").value = o.x.toFixed(3); $("#mxoy").value = o.y.toFixed(3); $("#mxoyaw").value = o.yaw_deg.toFixed(2);
+  if ("edit" in o) $("#mxedit").checked = o.edit;
+}
+vw.on("mx-origin", setOriginFields);
+const pushOrigin = () => { const [x, y, yaw_deg] = mxOrigin(); vw.api("/api/mapexport/origin", { x, y, yaw_deg }).catch(err); };
+for (const id of ["#mxox", "#mxoy", "#mxoyaw"]) $(id).onchange = pushOrigin;
+$("#mxedit").onchange = (e) => { const [x, y, yaw_deg] = mxOrigin(); vw.api("/api/mapexport/origin", { edit: e.target.checked, x, y, yaw_deg }).catch(err); };
+async function suggest(what) {
+  $("#mxmsg").textContent = what === "align" ? "finding the walls' direction…" : "finding the corner…";
+  try { const r = await vw.api("/api/mapexport/suggest", { what, origin: mxOrigin() }); setOriginFields(r.origin); $("#mxmsg").textContent = ""; }
+  catch (e) { $("#mxmsg").textContent = e.message || e; }
+}
+$("#mxalign").onclick = () => suggest("align");
+$("#mxcorner").onclick = () => suggest("corner");
+$("#mxreset").onclick = () => { setOriginFields({ x: 0, y: 0, yaw_deg: 0 }); pushOrigin(); };
