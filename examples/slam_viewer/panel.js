@@ -589,12 +589,18 @@ const mxOrigin = () => [Number($("#mxox").value), Number($("#mxoy").value), Numb
 function setOriginFields(o) {
   if (!o) return;
   $("#mxox").value = o.x.toFixed(3); $("#mxoy").value = o.y.toFixed(3); $("#mxoyaw").value = o.yaw_deg.toFixed(2);
-  if ("edit" in o) $("#mxedit").checked = o.edit;
+  if ("edit" in o) $("#mxedit").checked = $("#showorigin").checked = o.edit;
 }
 vw.on("mx-origin", setOriginFields);
 const pushOrigin = () => { const [x, y, yaw_deg] = mxOrigin(); vw.api("/api/mapexport/origin", { x, y, yaw_deg }).catch(err); };
 for (const id of ["#mxox", "#mxoy", "#mxoyaw"]) $(id).onchange = pushOrigin;
-$("#mxedit").onchange = (e) => { const [x, y, yaw_deg] = mxOrigin(); vw.api("/api/mapexport/origin", { edit: e.target.checked, x, y, yaw_deg }).catch(err); };
+function showOriginHandle(on) {  // the two switches (Export map, Display) show / hide the one handle
+  $("#mxedit").checked = $("#showorigin").checked = on;
+  const [x, y, yaw_deg] = mxOrigin();
+  vw.api("/api/mapexport/origin", { edit: on, x, y, yaw_deg }).catch(err);
+}
+$("#mxedit").onchange = (e) => showOriginHandle(e.target.checked);
+$("#showorigin").onchange = (e) => showOriginHandle(e.target.checked);
 async function suggest(what) {
   $("#mxmsg").textContent = what === "align" ? "finding the walls' direction…" : "finding the corner…";
   try { const r = await vw.api("/api/mapexport/suggest", { what, origin: mxOrigin() }); setOriginFields(r.origin); $("#mxmsg").textContent = ""; }

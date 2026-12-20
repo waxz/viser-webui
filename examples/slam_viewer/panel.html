@@ -220,7 +220,7 @@
         <input id="mxoy" type="number" step="0.1" value="0" style="width: 33%"><input id="mxoyaw" type="number" step="1" value="0" style="width: 33%"></span>
     </div>
     <div class="vw-row">
-      <label class="vw-switch" title="a handle in the 3D view at the origin: drag its arrows to move it, its ring to turn it (x, y, yaw)"><input type="checkbox" id="mxedit"> edit in 3D</label>
+      <label class="vw-switch" title="show or hide the drag handle in the 3D view at the export's origin: drag its arrows to move it, its ring to turn it (x, y, yaw). Hiding it keeps the origin"><input type="checkbox" id="mxedit"> origin handle</label>
       <button class="vw-btn small" id="mxalign" title="turn the origin's yaw onto the dominant wall direction (from the walls, modulo 90 degrees)">align to walls</button>
       <button class="vw-btn small" id="mxcorner" title="move the origin to the map's lower-left corner in the current orientation (all coordinates positive)">origin at corner</button>
       <button class="vw-btn small ghost" id="mxreset" title="the SLAM frame's origin: 0, 0, 0">reset</button>
@@ -243,6 +243,7 @@
     <div class="vw-row"><label class="vw-switch" title="the dataset's ground-truth trajectory (simulations, OpenLORIS, Stata; the Freiburg logs have relations only), drawn as a thin dark-green line over the trajectory, relative to its pose at the run's first scan, where SLAM starts at the zero pose"><input id="showgt" type="checkbox" checked> ground truth</label>
       <span class="vw-hint" id="gtnote"></span></div>
     <div class="vw-row"><label class="vw-switch"><input id="showscan" type="checkbox" checked> live scan</label>
-      <label class="vw-switch" title="each submap's clear area (cells its beams saw through: --free-space)"><input id="showfree" type="checkbox" checked> clear area</label></div>
+      <label class="vw-switch" title="each submap's clear area (cells its beams saw through: --free-space)"><input id="showfree" type="checkbox" checked> clear area</label>
+      <label class="vw-switch" title="the map export's origin handle in the 3D view (Export map card); hiding it keeps the origin"><input id="showorigin" type="checkbox"> map origin handle</label></div>
   </div>
 </section>
