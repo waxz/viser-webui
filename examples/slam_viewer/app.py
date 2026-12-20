@@ -29,6 +29,7 @@ import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from cad_map import LABELS as CAD_LABELS, CadMap  # noqa: E402
+from localizer import Localizer  # noqa: E402
 from map_exporter import MapExporter, OriginEditor  # noqa: E402
 from gpu_jobs import GpuJobs  # noqa: E402
 from loop_editor import Editor  # noqa: E402
@@ -449,7 +450,8 @@ class Feed:
                                                      axes_length=1.2, axes_radius=0.06)
             elif "robot" in self.handles:
                 self.handles.pop("robot").remove()
-            if self.previewing or getattr(self, "gpu_hide_run", False) or getattr(self, "cad_hide_run", False):
+            if (self.previewing or getattr(self, "gpu_hide_run", False) or getattr(self, "cad_hide_run", False)
+                    or getattr(self, "loc_hide_run", False)):
                 self._set_run_visible(False)
 
     def _draw_loops(self):
@@ -779,6 +781,10 @@ def main():
     ap.add_argument("--cad-cv", default=None, help="slam-dev's cad_cv (default: <slam-viewer>/../cpp_frontend/build/cad_cv)")
     ap.add_argument("--gpu-script", default=None,
                     help="the GPU loop search (default: <slam-viewer>/../scripts/bench/gpu_loop_search.py)")
+    ap.add_argument("--maps", default="/mnt/disk-1/datasets/slam_maps",
+                    help="the map library: Export map (Map tab) writes here, the Loc tab loads from here")
+    ap.add_argument("--loc-python", default=str(Path.home() / ".venv-slam/bin/python"),
+                    help="a Python with numpy, scipy and small_gicp for the localization runs (Loc tab)")
     a = ap.parse_args()
     mod = load_run_manager(Path(a.slam_viewer))
     runs = mod.Viewer(a)
@@ -795,7 +801,8 @@ def main():
             return None
         return next((d.get("gt") for d in mod.datasets(runs.extra) if d.get("name") == name), None)
     feed.gt_lookup = gt_of_run
-    views = Views(ui, bounds=feed.bounds)
+    loc = None  # the Loc tab's localizer (below): its map frames the view while a localization run is shown
+    views = Views(ui, bounds=lambda: (loc.bounds() if loc else None) or feed.bounds())
 
     def robot_view():
         e = feed.last
@@ -814,8 +821,11 @@ def main():
     feed.on_first_map = frame_new
     editor = Editor(ui, feed, runs, mod)
     cadm = CadMap(runs, mod, Path(a.cad_cv) if a.cad_cv else Path(a.slam_viewer).resolve().parent / "cpp_frontend/build/cad_cv")
-    mexp = MapExporter(runs, mod, Path(a.slam_viewer).resolve().parent / "scripts/map_export.py")
+    mexp = MapExporter(runs, mod, Path(a.slam_viewer).resolve().parent / "scripts/map_export.py", Path(a.maps))
     morigin = OriginEditor(ui)
+    locpose = OriginEditor(ui, path="/loc_init_pose", topic="loc-pose")
+    loc = Localizer(ui, feed, runs, mod, a.loc_python, Path(a.slam_viewer).resolve().parent / "scripts/localize.py", locpose,
+                    Path(a.maps))
     gpu = GpuJobs(runs, mod, a.gpu_python,
                   Path(a.gpu_script) if a.gpu_script else Path(a.slam_viewer).resolve().parent / "scripts/bench/gpu_loop_search.py")
 
@@ -989,6 +999,34 @@ def main():
 
     # ---- offline GPU jobs on finished runs ---------------------------------------------------------------------------
     # ---- the CAD map of the shown run --------------------------------------------------------------------------------
+    # ---- the Loc tab: a log localized against an exported map ----------------------------------------------------
+    ui.get("/api/loc/info")(wrap(lambda q: loc.info()))
+    ui.get("/api/loc/jobs")(wrap(lambda q: loc.list()))
+    ui.post("/api/loc/start")(wrap(lambda b: loc.start(b)))
+    ui.post("/api/loc/stop")(wrap(lambda b: loc.stop(str(b.get("job", "")))))
+    ui.post("/api/loc/delete")(wrap(lambda b: loc.delete(str(b.get("job", "")))))
+    ui.post("/api/loc/show")(wrap(lambda b: loc.show(str(b.get("job", "")), bool(b.get("on", True)))))
+    ui.post("/api/loc/layers")(wrap(lambda b: loc.set_layers(b)))
+    ui.post("/api/loc/preview")(wrap(lambda b: loc.preview(b)))
+    ui.post("/api/loc/view")(wrap(lambda b: loc.set_view(str(b.get("view", "slam")))))
+    ui.get("/api/loc/view")(wrap(lambda q: {"view": loc.view}))
+    ui.get("/api/loc/analysis")(wrap(lambda q: loc.analysis_public(str(q.get("job", "")))))
+    ui.get("/api/loc/compare")(wrap(lambda q: loc.compare_table(str(q.get("job", "")))))
+    ui.post("/api/loc/compare")(wrap(lambda b: loc.set_compare(list(b.get("jobs") or []))))
+    ui.post("/api/loc/focus")(wrap(lambda b: loc.focus(float(b["x"]), float(b["y"]), float(b.get("span", 15.0)))))
+
+    @ui.post("/api/loc/pose")
+    def loc_pose(b):  # the start pose from the panel's fields; the 3D handle on / off
+        if "edit" in b:
+            locpose.show(bool(b["edit"]))
+        if "x" in b:
+            locpose.set(float(b["x"]), float(b["y"]), float(b.get("yaw_deg", 0.0)))
+        return locpose.state()
+
+    @ui.post("/api/loc/frame")
+    def loc_frame(_b):  # the 3D view from above, framing the shown localization's map
+        return views.show("top")
+
     ui.get("/api/cad/info")(wrap(lambda q: cadm.info()))
 
     @ui.post("/api/cad/build")
@@ -1080,12 +1118,16 @@ def main():
         if not mod.NAME_RE.match(rid) or not (runs.runs_dir / rid / "meta.json").exists():
             raise ApiError("no such run")
         feed.open(rid, 0.0)
+        if loc.view != "slam":
+            loc.set_view("slam")  # a SLAM run was asked for: show it
         return {}
 
     @ui.post("/api/start")
     def start(b):
         r = runs.start(b)
         feed.open(r["id"])
+        if loc.view != "slam":
+            loc.set_view("slam")
         return r
 
     @ui.post("/api/stop")
@@ -1110,6 +1152,8 @@ def main():
 
     @ui.post("/api/replay")
     def replay(b):
+        if loc.view != "slam":
+            loc.set_view("slam")
         speed = float(b.get("speed") or 20)
         if not 0 < speed <= 1000:
             raise ApiError("speed: above 0, at most 1000")

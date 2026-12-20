@@ -553,7 +553,7 @@ $("#cadhide").onclick = () => cadShow({ on: false });
 // ---- map export (Map tab): a point cloud and / or an occupancy grid of the shown run, for localisation ---------------
 function mxOpts() {
   return { type: vw.seg($("#mxtype")), voxel: Number($("#mxvoxel").value), voxel_min: Number($("#mxvmin").value),
-           grid_res: Number($("#mxres").value), origin: mxOrigin() };
+           grid_res: Number($("#mxres").value), origin: mxOrigin(), name: $("#mxname").value.trim() };
 }
 const kb = (n) => (n > 1e6 ? (n / 1e6).toFixed(1) + " MB" : (n / 1e3).toFixed(0) + " kB");
 function renderMx(r) {
@@ -562,7 +562,7 @@ function renderMx(r) {
   box.style.display = "";
   const url = (name) => `/api/mapexport/download?id=${encodeURIComponent(r.id)}&name=${name}`;
   $("#mxpreview").src = url("preview.png") + "&t=" + r.id;
-  const J = r.export, F = J.frame, rows = [["export", r.id], ["frame origin (in SLAM)", `${F.origin_in_slam.x.toFixed(2)}, ${F.origin_in_slam.y.toFixed(2)} m, ${F.origin_in_slam.yaw_deg.toFixed(1)}°`]];
+  const J = r.export, F = J.frame, rows = [[r.library ? "map (library)" : "export (run folder)", r.id], ["saved in", `<span style="word-break: break-all">${r.dir}</span>`], ["frame origin (in SLAM)", `${F.origin_in_slam.x.toFixed(2)}, ${F.origin_in_slam.y.toFixed(2)} m, ${F.origin_in_slam.yaw_deg.toFixed(1)}°`]];
   if (J.points) rows.push(["point cloud", `${J.points.points.toLocaleString()} points (${J.points.voxel_m} m voxels with ≥ ${J.points.voxel_min ?? 1} hits, from ${J.points.raw_hits.toLocaleString()} hits)`]);
   if (J.grid) rows.push(["grid", `${J.grid.width} × ${J.grid.height} cells at ${J.grid.resolution_m} m; origin ${J.grid.origin[0].toFixed(2)}, ${J.grid.origin[1].toFixed(2)}`]);
   rows.push(["time", `${J.elapsed_s} s`]);
@@ -572,7 +572,7 @@ function renderMx(r) {
 }
 $("#mxrun").onclick = async () => {
   $("#mxmsg").textContent = "exporting… (large maps take a few minutes)"; $("#mxrun").disabled = true;
-  try { const r = await vw.api("/api/mapexport/run", mxOpts()); renderMx(r.result); $("#mxmsg").textContent = ""; }
+  try { const r = await vw.api("/api/mapexport/run", mxOpts()); renderMx(r.result); $("#mxmsg").textContent = `saved as ${r.result.id}: the Loc tab lists it`; loadLoc(); }
   catch (e) { $("#mxmsg").textContent = e.message || e; }
   $("#mxrun").disabled = false;
 };
@@ -622,6 +622,7 @@ async function loadPreview() {
     const r = await vw.api("/api/mapexport/preview");
     const p = b64(r.pts, Int32Array), t = b64(r.traj, Int32Array);
     PV = { res: r.res, n: r.n, x: new Float32Array(r.n), y: new Float32Array(r.n), c: b64(r.cnt, Uint16Array),
+           seen: r.seen ? b64(r.seen, Uint8Array) : new Uint8Array(r.n),
            tx: new Float32Array(t.length / 2), ty: new Float32Array(t.length / 2) };
     for (let i = 0; i < r.n; i++) { PV.x[i] = p[2 * i] / 100; PV.y[i] = p[2 * i + 1] / 100; }
     for (let i = 0; i < t.length / 2; i++) { PV.tx[i] = t[2 * i] / 100; PV.ty[i] = t[2 * i + 1] / 100; }
@@ -647,6 +648,7 @@ function renderPreview() {
   // origin transform, then the voxel filter (sum of hits per cell, centroid)
   const bins = new Map();
   for (let i = 0; i < PV.n; i++) {
+    if (PV.seen[i]) continue;  // seen through by later beams (people, ghosts): the export drops it too
     const dx = PV.x[i] - ox, dy = PV.y[i] - oy, xe = c * dx + sn * dy, ye = -sn * dx + c * dy;
     const k = Math.floor(xe / cell) * 1048576 + Math.floor(ye / cell), w = PV.c[i];
     const b = bins.get(k);
@@ -696,3 +698,229 @@ $("#mxfocus").onclick = () => { pushOrigin(); vw.api("/api/mapexport/focus", { s
 vw.on("state", () => loadPreview());
 vw.onTab(() => requestAnimationFrame(drawPreview));
 addEventListener("resize", drawPreview);
+
+// ---- Loc tab: a log localized against an exported map -------------------------------------------------------------
+let LOC = null, locJobs = { jobs: [], shown: null, layers: {}, hide_run: true }, locPoll = null;
+const LOC_LAYERS = { map: ["#3c3c3c", "map (points or grid)"], traj: ["#2563eb", "localized trajectory"], slam: ["#fbaa78", "SLAM trajectory (the map's, wide band)"], gt: ["#15803d", "ground truth (map frame)"],
+  scan: ["#dc2626", "current scan"], parts: ["#ea580c", "AMCL particles"], robot: ["#6b7280", "robot"],
+  links: ["#be185d", "error links (pose → reference, > 10 cm)"], flags: ["#7c3aed", "lost ◆ red / rescued ● violet scans (GICP, ICP)"] };
+async function loadLoc() {
+  try { LOC = await vw.api("/api/loc/info"); }
+  catch (e) {  // a 404: the page is newer than the running server (static files are re-read, Python is not)
+    const old = /not found/i.test(e.message || "");
+    LOC = { available: false, why: old ? "the viewer server is older than this page: restart the viewer (app.py)" : e.message, maps: [], logs: [] };
+  }
+  const ms = $("#locmap"), cur = ms.value;
+  const opt = (m) => `<option value="${m.id}" title="${m.dir}">${m.library ? m.name : `${m.dataset || "?"} · ${m.name}`}${m.library && m.dataset ? ` · ${m.dataset}` : ""} · ${m.type || [m.has_points && "points", m.has_grid && "grid"].filter(Boolean).join(" + ")}</option>`;
+  const lib = LOC.maps.filter((m) => m.library), old = LOC.maps.filter((m) => !m.library);
+  ms.innerHTML = LOC.maps.length ? (lib.length ? `<optgroup label="map library">${lib.map(opt).join("")}</optgroup>` : "") +
+      (old.length ? `<optgroup label="older exports (run folders)">${old.map(opt).join("")}</optgroup>` : "")
+    : `<option value="">no maps: Map tab, Export map</option>`;
+  if (cur && LOC.maps.some((m) => m.id === cur)) ms.value = cur;
+  const ls = $("#loclog"), lcur = ls.value;
+  ls.innerHTML = LOC.logs.map((l) => `<option value="${l.name}">${l.name}${l.gt ? " (ground truth)" : ""}</option>`).join("");
+  if (lcur && LOC.logs.some((l) => l.name === lcur)) ls.value = lcur; else locDefaultLog();
+  $("#locstart").disabled = !LOC.available;
+  $("#locmsg").textContent = LOC.available ? "" : "unavailable: " + (LOC.why || "");
+  locAbout();
+  refreshLocJobs();
+  if (LOC.available && curTab() === "loc") locPreview();  // the Loc tab: its map and start pose in the 3D view
+}
+// the start pose: the chosen map and the log's first scan in the 3D view; the handle and the fields follow the mode
+let locPvT = null;
+const locFields = () => [Number($("#locx").value), Number($("#locy").value), Number($("#locyaw").value)];
+function locPreview(extra = {}) {
+  clearTimeout(locPvT);
+  locPvT = setTimeout(async () => {
+    if (!$("#locmap").value) return;
+    const mode = vw.seg($("#locinit"));
+    try {
+      const r = await vw.api("/api/loc/preview", { map: $("#locmap").value, log: $("#loclog").value, method: vw.seg($("#locmethod")),
+        init_mode: mode, init: locFields(), ...extra });
+      if (r.pose && mode !== "manual") { $("#locx").value = r.pose[0].toFixed(2); $("#locy").value = r.pose[1].toFixed(2); $("#locyaw").value = r.pose[2].toFixed(1); }
+      $("#locpvnote").innerHTML = (r.note ? `<span style="color:#dc2626">${r.note}</span> · ` : "") +
+        `the ${r.kind === "grid" ? "grid" : "point map"} and the log's first scan (red, at the start pose) are in the 3D view`;
+    } catch (e) { $("#locpvnote").textContent = e.message || e; }
+  }, 150);
+}
+$("#locinit").addEventListener("change", () => locPreview({ move_handle: true }));
+$("#locpvframe").onclick = () => vw.api("/api/loc/frame", {}).catch(err);
+$("#locpvclear").onclick = () => { $("#locedit").checked = false; vw.api("/api/loc/pose", { edit: false }).catch(() => {}); vw.api("/api/loc/preview", {}).catch(err); };
+function locMap() { return LOC && LOC.maps.find((m) => m.id === $("#locmap").value); }
+function locDefaultLog() {  // the log the map was built from
+  const m = locMap();
+  if (m && LOC.logs.some((l) => l.name === m.dataset)) $("#loclog").value = m.dataset;
+}
+function locAbout() {
+  const m = locMap(), meth = vw.seg($("#locmethod")), log = $("#loclog").value;
+  const amcl = meth === "amcl";
+  $("#locpreset").style.display = $("#locpresetl").style.display = amcl ? "" : "none";
+  $("#locevery").disabled = meth === "ours";
+  if (!m) { $("#locabout").textContent = ""; return; }
+  const need = amcl ? m.has_grid : m.has_points;
+  const o = m.origin;
+  $("#locabout").innerHTML = [
+    `map: ${m.has_points ? `${(m.points || 0).toLocaleString()} points at ${m.voxel} m` : "no point cloud"} · ${m.has_grid ? `grid ${m.grid[0]}×${m.grid[1]} at ${m.grid_res} m` : "no grid"}`,
+    `frame: origin (${o.x.toFixed(2)}, ${o.y.toFixed(2)}, ${o.yaw_deg.toFixed(1)}°) of the SLAM frame`,
+    `<span style="word-break: break-all">${m.dir}</span>`,
+    need ? "" : `<span style="color:#dc2626">${meth} needs a ${amcl ? "grid" : "point cloud"}: export with type both</span>`,
+    log === m.dataset ? "the log the map was built from: the map's start is its start pose" : "another log: choose its start pose (ground truth, or set it)",
+  ].filter(Boolean).join("<br>");
+}
+$("#locmap").onchange = () => { locDefaultLog(); locAbout(); locPreview(); };
+$("#locreload").onclick = () => loadLoc();
+$("#loclog").onchange = () => { locAbout(); locPreview(); };
+$("#locmethod").addEventListener("change", () => { locAbout(); locPreview(); });
+for (const id of ["#locx", "#locy", "#locyaw"]) $(id).addEventListener("change", () => { vw.seg($("#locinit"), "manual"); locPreview({ move_handle: true }); });
+$("#locedit").onchange = (e) => { if (e.target.checked) locPreview({ edit: true, move_handle: true }); else vw.api("/api/loc/pose", { edit: false }).catch(err); };
+vw.on("loc-pose", (p) => {
+  $("#locx").value = p.x.toFixed(2); $("#locy").value = p.y.toFixed(2); $("#locyaw").value = p.yaw_deg.toFixed(1);
+  vw.seg($("#locinit"), "manual");
+});
+$("#locstart").onclick = async () => {
+  const b = { map: $("#locmap").value, log: $("#loclog").value, method: vw.seg($("#locmethod")), preset: vw.seg($("#locpreset")),
+    init_mode: vw.seg($("#locinit")), init: [Number($("#locx").value), Number($("#locy").value), Number($("#locyaw").value)],
+    every: Number($("#locevery").value) };
+  try { await vw.api("/api/loc/start", b); $("#locmsg").textContent = "started"; refreshLocJobs(); } catch (e) { err(e); }
+};
+$("#locstop").onclick = () => { const j = locJobs.shown; if (j) vw.api("/api/loc/stop", { job: j }).then(refreshLocJobs, err); };
+$("#lochide").onclick = () => vw.api("/api/loc/show", { job: locJobs.shown || "", on: false }).then((r) => { locJobs = r; renderLoc(); }, err);
+$("#locframe").onclick = () => vw.api("/api/loc/frame", {}).catch(err);
+// the 3D view: SLAM or Loc; follows the tab (Loc tab: Loc; Run, Map, Loops, CAD, GPU: SLAM), or the switch in the top bar
+const SLAM_TABS = new Set(["run", "map", "loops", "cad", "gpu"]);
+const setView3d = (v) => vw.api("/api/loc/view", { view: v }).then((r) => vw.seg($("#view3d"), r.view), err);
+$("#view3d").addEventListener("change", () => {
+  const v = vw.seg($("#view3d"));
+  setView3d(v);
+  if (v === "loc" && curTab() === "loc") locPreview();
+});
+vw.on("view3d", (r) => vw.seg($("#view3d"), r.view));
+const curTab = () => { const b = document.querySelector(".vw-tabs [data-tab].on"); return b ? b.dataset.tab : ""; };
+vw.onTab((name) => { if (SLAM_TABS.has(name) && vw.seg($("#view3d")) !== "slam") setView3d("slam"); });
+vw.api("/api/loc/view").then((r) => vw.seg($("#view3d"), r.view), () => {});
+const cm3 = (a) => a ? `${fmt(a[0], 2)} / ${fmt(a[1], 2)}${a.length > 2 ? ` / ${fmt(a[2], 1)}` : ""} cm` : "–";
+function locLine(j) {
+  const r = j.result || {};
+  if (r.global_cm) return `vs truth: loc <b>${fmt(r.global_cm[0], 2)}</b> / ${fmt(r.global_cm[1], 2)} cm` +
+    (r.slam_gt_cm ? ` · SLAM ${fmt(r.slam_gt_cm[0], 2)} / ${fmt(r.slam_gt_cm[1], 2)} cm` : "") + ` · lost ${fmt(r.lost_pct, 1)} %`;
+  if (r.vs_slam_cm) return `vs SLAM <b>${fmt(r.vs_slam_cm[0], 2)}</b> / ${fmt(r.vs_slam_cm[1], 2)} cm`;
+  return j.status === "done" ? "no reference to score against" : "";
+}
+async function refreshLocJobs() {
+  try { locJobs = await vw.api("/api/loc/jobs"); } catch { return; }
+  renderLoc();
+  if (locJobs.jobs.some((j) => j.status === "running")) { if (!locPoll) locPoll = setInterval(refreshLocJobs, 1000); }
+  else if (locPoll) { clearInterval(locPoll); locPoll = null; }
+}
+function renderLoc() {
+  const jobs = locJobs.jobs || [], shown = locJobs.shown;
+  $("#locjobs tbody").innerHTML = jobs.length ? jobs.map((j) => {
+    const st = j.status === "running" ? `${Math.round(100 * j.k / Math.max(1, j.n))}%` : j.status;
+    return `<tr class="${shown === j.id ? "sel" : ""}"><td style="white-space: normal">
+      <div><b>${j.method}</b>${j.preset ? ` (${j.preset})` : ""} · ${j.log} <span class="vw-hint">on</span> ${j.map_name || j.map}</div>
+      <div class="vw-hint">${j.id} · <b>${st}</b>${j.error ? ` · <span style="color:#dc2626">${j.error}</span>` : ""}</div>
+      <div>${locLine(j)}</div>
+      <div class="vw-row"><button class="vw-btn small" data-show="${j.id}">${shown === j.id ? "Shown" : "Show"}</button>
+        ${j.status === "running" ? `<button class="vw-btn small danger" data-stop="${j.id}">Stop</button>` : `<button class="vw-btn small ghost" data-del="${j.id}" title="delete this localization run's files">Delete</button>`}</div></td></tr>`;
+  }).join("") : `<tr><td class="vw-hint">no localization runs yet</td></tr>`;
+  for (const b of $("#locjobs").querySelectorAll("button[data-show]")) b.onclick = () => vw.api("/api/loc/show", { job: b.dataset.show, on: true }).then((r) => { locJobs = r; renderLoc(); }, err);
+  for (const b of $("#locjobs").querySelectorAll("button[data-stop]")) b.onclick = () => vw.api("/api/loc/stop", { job: b.dataset.stop }).then(refreshLocJobs, err);
+  for (const b of $("#locjobs").querySelectorAll("button[data-del]")) b.onclick = () => { if (confirm("Delete this localization run?")) vw.api("/api/loc/delete", { job: b.dataset.del }).then((r) => { locJobs = r; renderLoc(); }, err); };
+  const j = jobs.find((x) => x.id === shown);
+  $("#loccard").style.display = j ? "" : "none";
+  if (!j) return;
+  $("#locshown").textContent = `${j.method} · ${j.log} · ${j.map_name || j.map}`;
+  $("#locbar").style.width = `${Math.round(100 * (j.status === "running" ? j.k / Math.max(1, j.n) : 1))}%`;
+  $("#locprog").textContent = j.status === "running" ? `scan ${j.k.toLocaleString()} of ${j.n.toLocaleString()} · ${fmt(j.elapsed, 0)} s`
+    : `${j.status} · ${j.n.toLocaleString()} scans · ${fmt(j.elapsed, 0)} s`;
+  $("#loclayers").innerHTML = Object.entries(LOC_LAYERS).filter(([k]) => k !== "parts" || j.method === "amcl").filter(([k]) => k !== "gt" || j.gt).map(([k, [c, label]]) =>
+    `<label class="vw-switch" style="display: inline-block; margin-right: 10px"><input type="checkbox" data-layer="${k}" ${locJobs.layers[k] ? "checked" : ""}>
+     <span style="display: inline-block; width: 14px; height: 4px; background: ${c}; vertical-align: middle; margin-right: 4px"></span>${label}</label>`).join("");
+  for (const i of $("#loclayers").querySelectorAll("input[data-layer]")) i.onchange = () => vw.api("/api/loc/layers", { layers: { [i.dataset.layer]: i.checked } }).then((r) => { locJobs = r; renderLoc(); }, err);
+  vw.seg($("#loccolour"), locJobs.colour || "error");
+  locAnalysis(j);
+  const r = j.result || {}, row = (a, b) => `<tr><td>${a}</td><td>${b}</td></tr>`;
+  const init = j.init ? `(${fmt(j.init[0], 2)}, ${fmt(j.init[1], 2)}, ${fmt(j.init[2], 1)}°) · ${j.init_mode}` : "–";
+  $("#locstats").innerHTML = [
+    row("start pose", init),
+    j.gt ? "" : row("ground truth", `<span class="vw-hint">${j.gt_note || "none"}</span>`),
+    r.global_cm ? row("localization vs truth p50 / p95 / max", cm3(r.global_cm)) : "",
+    r.slam_gt_cm ? row("SLAM trajectory vs truth", cm3(r.slam_gt_cm)) : "",
+    r.yaw_deg ? row("heading error p50 / p95", `${fmt(r.yaw_deg[0], 3)} / ${fmt(r.yaw_deg[1], 3)}°`) : "",
+    r.lost_pct != null ? row("lost (> 0.5 m)", `${fmt(r.lost_pct, 1)} %`) : "",
+    r.aligned_cm ? row("after a rigid fit p50 / p95", cm3(r.aligned_cm)) : "",
+    r.rel1s_cm ? row("relative, 1 s p50 / p95", cm3(r.rel1s_cm)) : "",
+    r.vs_slam_cm ? row("localization vs SLAM trajectory", cm3(r.vs_slam_cm)) : "",
+    r.ms_p50 != null ? row("time per scan p50 / p99", `${fmt(r.ms_p50, 1)} / ${fmt(r.ms_p99, 1)} ms`) : "",
+    r.ms_per_update_p50 != null ? row("AMCL update p50", `${fmt(r.ms_per_update_p50, 1)} ms · ${r.updates} updates · ${fmt(r.particles_p50, 0)} particles`) : "",
+    r.lost != null ? row("scans that kept the prediction", r.lost) : "",
+    r.wall_s != null ? row("wall time", `${fmt(r.wall_s, 1)} s`) : "",
+  ].join("");
+}
+vw.on("loc", refreshLocJobs);
+// ---- analysis of the shown run: three comparisons, the error over time, the off segments; other runs to compare ----
+let anaKey = "", ANA = null;
+const REFNAME = { truth: "ground truth", slam: "the map's SLAM trajectory" };
+const ANA_COLS = [["loc_truth", "loc vs truth", "#2563eb"], ["slam_truth", "SLAM vs truth", "#f47230"], ["loc_slam", "loc vs SLAM", "#7c3aed"]];
+$("#loccolour").addEventListener("change", () => vw.api("/api/loc/layers", { colour: vw.seg($("#loccolour")) }).then((r) => { locJobs = r; }, err));
+async function locAnalysis(j) {
+  const show = j && j.status === "done";
+  $("#locanacard").style.display = $("#loccmpcard").style.display = show ? "" : "none";
+  if (!show) { anaKey = ""; return; }
+  const key = j.id + "|" + (locJobs.compare || []).join(",");
+  if (key === anaKey) return;
+  anaKey = key;
+  try { [ANA, CMP] = await Promise.all([vw.api(`/api/loc/analysis?job=${encodeURIComponent(j.id)}`), vw.api(`/api/loc/compare?job=${encodeURIComponent(j.id)}`)]); }
+  catch (e) { $("#locana").innerHTML = `<tr><td class="vw-hint">${e.message || e}</td></tr>`; return; }
+  renderAnalysis(); renderCompare();
+}
+let CMP = null;
+function renderAnalysis() {
+  const A = ANA, T = A.table;
+  $("#locanaref").textContent = A.primary ? `reference: ${REFNAME[A.primary]}` : "no reference";
+  const cols = ANA_COLS.filter(([k]) => T[k]);
+  if (!cols.length) { $("#locana").innerHTML = `<tr><td class="vw-hint">nothing to compare with: the log has no ground truth and is not the map's own log</td></tr>`; }
+  else {
+    const R = [["median", "p50_cm", 2, " cm"], ["p95", "p95_cm", 2, " cm"], ["max", "max_cm", 1, " cm"], ["RMSE", "rmse_cm", 2, " cm"],
+      ["> 10 cm", "over10_pct", 1, " %"], ["> 30 cm", "over30_pct", 1, " %"], ["heading p50", "yaw_p50_deg", 3, "°"], ["heading p95", "yaw_p95_deg", 2, "°"],
+      ["relative 1 s p50", "rel1s_p50_cm", 2, " cm"], ["poses compared", "n", 0, ""]];
+    $("#locana").innerHTML = `<thead><tr><th class="l"></th>${cols.map(([, h, c]) => `<th><span style="color:${c}">■</span> ${h}</th>`).join("")}</tr></thead><tbody>` +
+      R.map(([lab, k, d, u]) => `<tr><td class="l">${lab}</td>${cols.map(([c]) => `<td>${T[c][k] == null ? "–" : fmt(T[c][k], d) + u}</td>`).join("")}</tr>`).join("") +
+      (A.lost != null ? `<tr><td class="l">scans lost / rescued</td><td>${A.lost} / ${A.rescued}</td>${cols.slice(1).map(() => "<td></td>").join("")}</tr>` : "") + "</tbody>";
+  }
+  // the error over time
+  const S = A.series, series = [], prim = A.primary ? `loc_${A.primary}` : null, pos = (v) => Math.max(v, 0.05);
+  if (prim && S[prim]) series.push({ name: "max per bin", color: "#93c5fd", xs: S[prim].t, ys: S[prim].max.map(pos), width: 1 });
+  for (const [k, name, color] of ANA_COLS) if (S[k]) series.push({ name: name + " (median per bin)", color, xs: S[k].t, ys: S[k].p50.map(pos), width: 2, dash: k === "loc_slam" && prim !== "loc_slam" ? [4, 3] : undefined });
+  const cv = $("#locplot");
+  if (series.length) vw.plot(cv, series, { xlabel: "s", ylabel: "cm", ylog: true, hline: [{ y: 30, color: "#dc2626", label: "30 cm" }] });
+  // the off segments
+  $("#locsegshead").textContent = A.primary ? `off segments (> 30 cm from ${REFNAME[A.primary]}): ${A.n_segments || 0}${(A.n_segments || 0) > A.segments.length ? `, the worst ${A.segments.length}` : ""}` : "";
+  $("#locsegs").innerHTML = A.segments.length ? `<thead><tr><th class="l">time s</th><th>scans</th><th>max</th><th class="l">kind</th><th></th></tr></thead><tbody>` +
+    A.segments.map((g, i) => `<tr title="${g.fit_p50 != null ? `fit p50 ${fmt(g.fit_p50, 2)}, min ${fmt(g.fit_min, 2)}, lost ${g.lost}` : ""}"><td class="l">${fmt(g.from_s, 1)}–${fmt(g.to_s, 1)}</td>
+      <td>${g.scans[1] - g.scans[0] + 1}</td><td>${fmt(g.max_cm, 0)} cm</td><td class="l">${g.kind || ""}</td>
+      <td><button class="vw-btn small" data-seg="${i}" title="the 3D view on the worst pose of this segment">go</button></td></tr>`).join("") + "</tbody>"
+    : `<tr><td class="vw-hint">${A.primary ? "none: within 30 cm everywhere" : ""}</td></tr>`;
+  for (const b of $("#locsegs").querySelectorAll("button[data-seg]")) b.onclick = () => {
+    const g = A.segments[Number(b.dataset.seg)];
+    vw.api("/api/loc/focus", { x: (g.x + g.ref_x) / 2, y: (g.y + g.ref_y) / 2, span: Math.max(12, 3 * g.max_cm / 100) }).catch(err);
+  };
+}
+function renderCompare() {
+  const C = CMP, rows = C.rows;
+  if (!rows.length) { $("#loccmp").innerHTML = ""; return; }
+  $("#loccmp").innerHTML = `<thead><tr><th></th><th class="l">run</th><th>p50</th><th>p95</th><th>max</th><th>&gt; 30 cm</th><th>lost</th><th>s</th></tr></thead><tbody>` +
+    rows.map((r) => {
+      const m = r.m || {}, col = C.colours[r.id];
+      return `<tr class="${r.shown ? "sel" : ""}"><td>${r.shown ? "" : `<input type="checkbox" data-cmp="${r.id}" ${r.compared ? "checked" : ""}>`}</td>
+        <td class="l">${col ? `<span style="color:${col}">■</span> ` : r.shown ? `<span style="color:#2563eb">■</span> ` : ""}<b>${r.method}</b>${r.preset ? ` (${r.preset})` : ""}<div class="vw-hint">${r.id.slice(0, 15)} · vs ${r.ref ? REFNAME[r.ref] : "–"}</div></td>
+        <td>${fmt(m.p50_cm, 2)}</td><td>${fmt(m.p95_cm, 1)}</td><td>${fmt(m.max_cm, 0)}</td><td>${fmt(m.over30_pct, 1)} %</td>
+        <td>${r.lost ?? "–"}</td><td>${fmt(r.wall_s, 0)}</td></tr>`;
+    }).join("") + "</tbody>";
+  for (const i of $("#loccmp").querySelectorAll("input[data-cmp]")) i.onchange = () => {
+    const ids = [...$("#loccmp").querySelectorAll("input[data-cmp]:checked")].map((x) => x.dataset.cmp);
+    vw.api("/api/loc/compare", { jobs: ids }).then((r) => { locJobs = r; anaKey = ""; renderLoc(); }, err);
+  };
+}
+vw.onTab((name) => { if (name === "loc") loadLoc(); });
+loadLoc();  // the lists; the 3D view changes only when the Loc tab is open

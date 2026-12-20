@@ -1,11 +1,13 @@
 <div class="vw-topbar">
   <div class="vw-brand"><span class="vw-logo">◆</span> SLAM</div>
   <span id="status" class="vw-pill">–</span>
+  <span class="vw-seg" id="view3d" title="what the 3D view shows: the SLAM run (Run, Map, Loops, CAD, GPU tabs) or the localization (Loc tab: its map, trajectories, start pose); switches with the tab"><button data-v="slam" class="on">SLAM</button><button data-v="loc">Loc</button></span>
   <span id="views"></span>
   <span id="perfbadge" title="cycle time / budget"></span>
 </div>
 <nav class="vw-tabs">
   <button data-tab="run" title="a source (a log, a simulation, a record) and what runs on it">Run</button>
+  <button data-tab="loc" title="Localization: a log against an exported map (ours, GICP / ICP, AMCL); map, trajectory and error in the 3D view">Loc</button>
   <button data-tab="sim" title="Simulator: environments, sensor and odometry; generate a simulated source">Sim</button>
   <button data-tab="perf" title="Performance: cycle time and its parts, real-time budget, latency, speed, back end, odometry">Perf</button>
   <button data-tab="loops" title="Loop closure: every loop event; the interactive editor (accept, reject, pair, manual loops)">Loops <span class="vw-count" id="nloops">0</span></button>
@@ -79,6 +81,68 @@
   <div class="vw-card"><h3>Counters</h3><table class="vw-kv" id="stats"></table></div>
 </section>
 
+<section class="vw-pane" id="tab-loc">
+  <div class="vw-card"><h3>Localization run <span class="vw-right vw-hint">a log against an exported map</span></h3>
+    <div class="vw-form">
+      <label for="locmap" title="a map from the map library (Map tab: Export map, or any folder there with map.pcd and / or map.yaml): its point cloud for ours / GICP / ICP, its grid for AMCL">map</label>
+      <span class="vw-row" style="margin: 0; flex-wrap: nowrap"><select id="locmap" style="flex: 1; min-width: 0"></select>
+        <button class="vw-btn small ghost" id="locreload" title="read the map library again">&#8635;</button></span>
+      <label for="loclog" title="the recording to localize; the one the map was built from, or another of the same place">log</label>
+      <select id="loclog"></select>
+      <label title="the localizer">method</label>
+      <span class="vw-seg vw-fill" id="locmethod">
+        <button data-v="ours" class="on" title="our scan-to-map matcher on the frozen point map (ct_frontend --loc-map): odometry prior, deskew">ours</button>
+        <button data-v="gicp" title="small_gicp GICP of each scan against the point map, from the odometry prediction">GICP</button>
+        <button data-v="icp" title="small_gicp point-to-plane ICP, the same set-up">ICP</button>
+        <button data-v="amcl" title="Monte Carlo localization on the grid: the algorithm of ROS AMCL / nav2_amcl, without ROS">AMCL</button></span>
+      <label id="locpresetl" title="AMCL's parameters">AMCL</label>
+      <span class="vw-seg vw-fill" id="locpreset">
+        <button data-v="nav2" class="on" title="nav2's defaults: 60 beams, sigma_hit 0.2, alphas 0.2, update every 0.25 m / 0.2 rad">nav2 defaults</button>
+        <button data-v="tuned" title="180 beams, sigma_hit 0.05, z_hit 0.95, alphas 0.05, update every 0.1 m / 0.1 rad">tuned</button></span>
+      <label title="where the robot starts, in the map frame (as AMCL's initial pose)">start pose</label>
+      <span class="vw-seg vw-fill" id="locinit">
+        <button data-v="start" class="on" title="the first pose of the map's own trajectory: right when the log is the one the map was built from (or starts where it did)">map's start</button>
+        <button data-v="gt" title="the log's ground truth at its first scan, in the map frame (needs a ground truth for the log and the map's dataset, in one world)">ground truth</button>
+        <button data-v="manual" title="the fields below, or drag the handle in the 3D view">set</button></span>
+      <label title="x, y in m and yaw in degrees, map frame">x, y, yaw</label>
+      <span class="vw-row" style="margin: 0; flex-wrap: nowrap"><input id="locx" type="number" step="0.1" value="0" style="width: 33%">
+        <input id="locy" type="number" step="0.1" value="0" style="width: 33%"><input id="locyaw" type="number" step="1" value="0" style="width: 33%"></span>
+      <label for="locevery" title="GICP / ICP / AMCL: use every k-th scan (ours always uses every scan)">every k-th scan</label>
+      <input id="locevery" type="number" step="1" min="1" max="50" value="1">
+    </div>
+    <div class="vw-row"><label class="vw-switch" title="a handle in the 3D view at the start pose: drag its arrows to move it, its ring to turn it (sets the start pose to 'set'). The log's first scan (red) moves with it: line it up with the map's walls"><input type="checkbox" id="locedit"> pose handle</label>
+      <button class="vw-btn small" id="locpvframe" title="the 3D view from above, on the map">frame map</button>
+      <button class="vw-btn small ghost" id="locpvclear" title="remove the map preview and the first scan from the 3D view">clear 3D</button></div>
+    <div class="vw-hint" id="locpvnote">the map and the log's first scan (red, at the start pose) are shown in the 3D view</div>
+    <div class="vw-hint" id="locabout"></div>
+    <div class="vw-row"><button class="vw-btn primary" id="locstart">&#9654; Start</button>
+      <button class="vw-btn danger" id="locstop" title="stop the shown localization run">&#9632; Stop</button><span class="vw-hint" id="locmsg"></span></div>
+  </div>
+  <div class="vw-card" id="loccard" style="display: none"><h3>Shown <span class="vw-right vw-hint" id="locshown"></span></h3>
+    <div class="vw-bar"><div id="locbar"></div></div>
+    <div class="vw-hint" id="locprog" style="margin-top: 4px">–</div>
+    <div id="loclayers"></div>
+    <div class="vw-row">
+      <button class="vw-btn small" id="locframe" title="the 3D view from above, on the map">frame map</button>
+      <button class="vw-btn small ghost" id="lochide" title="remove the localization run from the 3D view">hide</button></div>
+    <table class="vw-kv" id="locstats"></table>
+  </div>
+  <div class="vw-card" id="locanacard" style="display: none"><h3>Analysis <span class="vw-right vw-hint" id="locanaref"></span></h3>
+    <div class="vw-row">trajectory colour <span class="vw-seg" id="loccolour"><button data-v="error" class="on" title="each segment by its error against the reference (the ground truth, else the map's SLAM trajectory)">by error</button><button data-v="plain">plain</button></span>
+      <span class="vw-hint"><span style="display: inline-block; width: 70px; height: 8px; vertical-align: middle; background: linear-gradient(90deg, #16b028, #dcd028, #dc1428)"></span> 5 → 30 cm</span></div>
+    <table class="vw-table" id="locana" style="margin-top: 6px"></table>
+    <div class="vw-hint" style="margin-top: 8px">position error over time (cm, log scale; per time bin: the median, and in light blue the maximum of the main comparison)</div>
+    <canvas id="locplot" style="width: 100%; height: 190px; display: block"></canvas>
+    <div class="vw-hint" style="margin-top: 8px" id="locsegshead">off segments</div>
+    <div class="vw-scroll" style="max-height: 220px"><table class="vw-table" id="locsegs"></table></div>
+  </div>
+  <div class="vw-card" id="loccmpcard" style="display: none"><h3>Compare runs <span class="vw-right vw-hint">same map and log</span></h3>
+    <div class="vw-scroll" style="max-height: 260px"><table class="vw-table" id="loccmp"></table></div>
+    <div class="vw-hint">tick a run to draw its trajectory with the shown one</div>
+  </div>
+  <div class="vw-card"><h3>Localization runs <span class="vw-right vw-hint">kept with the map's run</span></h3>
+    <div class="vw-scroll" style="max-height: 360px"><table class="vw-table" id="locjobs"><tbody></tbody></table></div></div>
+</section>
 <section class="vw-pane" id="tab-sim">
   <div class="vw-card"><h3>Environment <span class="vw-right vw-hint">walls, obstacles, the robot's route</span></h3>
     <div class="vw-row"><select id="simenv" style="flex: 1"></select>
@@ -205,8 +269,10 @@
       <a class="vw-btn small" id="dldxf" href="/api/walls/download?kind=dxf" download>DXF</a></div>
     <table class="vw-kv" id="wallmetrics"></table>
   </div>
-  <div class="vw-card"><h3>Export map <span class="vw-right vw-hint">for a localisation program</span></h3>
+  <div class="vw-card"><h3>Export map <span class="vw-right vw-hint">into the map library, for localisation</span></h3>
     <div class="vw-form">
+      <label for="mxname" title="the map's name: its folder in the map library (the Loc tab loads it from there). Empty: dataset and time. An existing name gets -2, -3, ...">name</label>
+      <input id="mxname" placeholder="dataset-time">
       <label title="points: a voxel-filtered point cloud (PCD, PLY: NDT / ICP localisers); grid: an occupancy grid (PGM + YAML, ROS map_server: AMCL, Nav2)">type</label>
       <span class="vw-seg vw-fill" id="mxtype"><button data-v="both" class="on">both</button><button data-v="points">point cloud</button><button data-v="grid">grid</button></span>
       <label for="mxvoxel" title="the point cloud's voxel filter: one point (the centroid) per voxel">voxel (m)</label>
@@ -226,7 +292,7 @@
       <button class="vw-btn small ghost" id="mxreset" title="the SLAM frame's origin: 0, 0, 0">reset</button>
       <button class="vw-btn small" id="mxfocus" title="the 3D view straight above the origin, turned so the exported frame's x points right and y up">focus origin</button>
     </div>
-    <div class="vw-hint" style="display: flex; justify-content: space-between; margin-top: 4px"><span>preview: the map as exported (walls)</span><span id="mxpvinfo"></span></div>
+    <div class="vw-hint" style="display: flex; justify-content: space-between; margin-top: 4px"><span title="static walls: voxels that later beams clearly saw through (people, moved objects, ghost walls) are dropped, in both the point cloud and the grid">preview: the map as exported (static walls)</span><span id="mxpvinfo"></span></div>
     <canvas id="mxcanvas" style="width: 100%; height: 280px; display: block; border: 1px solid var(--vw-line); border-radius: 5px; background: #fff; touch-action: none"></canvas>
     <div class="vw-row"><button class="vw-btn primary" id="mxrun">Export map</button><span class="vw-hint" id="mxmsg"></span></div>
     <div id="mxresult" style="display: none">
