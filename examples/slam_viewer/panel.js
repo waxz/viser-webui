@@ -549,3 +549,39 @@ $("#cadhide").onclick = () => cadShow({ on: false });
   try { renderEditor(await vw.api("/api/edit/status")); } catch { /* none */ }
   loadEvents();
 })();
+
+// ---- map export (Map tab): a point cloud and / or an occupancy grid of the shown run, for localisation ---------------
+function mxOpts() {
+  return { type: vw.seg($("#mxtype")), voxel: Number($("#mxvoxel").value), grid_res: Number($("#mxres").value),
+           origin: [Number($("#mxox").value), Number($("#mxoy").value), Number($("#mxoyaw").value)],
+           align: $("#mxalign").checked, corner: $("#mxcorner").checked };
+}
+const kb = (n) => (n > 1e6 ? (n / 1e6).toFixed(1) + " MB" : (n / 1e3).toFixed(0) + " kB");
+function renderMx(r) {
+  const box = $("#mxresult");
+  if (!r) { box.style.display = "none"; return; }
+  box.style.display = "";
+  const url = (name) => `/api/mapexport/download?id=${encodeURIComponent(r.id)}&name=${name}`;
+  $("#mxpreview").src = url("preview.png") + "&t=" + r.id;
+  const J = r.export, F = J.frame, rows = [["export", r.id], ["frame origin (in SLAM)", `${F.origin_in_slam.x.toFixed(2)}, ${F.origin_in_slam.y.toFixed(2)} m, ${F.origin_in_slam.yaw_deg.toFixed(1)}°`]];
+  if (F.align_axes) rows.push(["wall direction", `${F.dominant_direction_deg.toFixed(1)}° (aligned)`]);
+  if (J.points) rows.push(["point cloud", `${J.points.points.toLocaleString()} points (${J.points.voxel_m} m voxels, from ${J.points.raw_hits.toLocaleString()} hits)`]);
+  if (J.grid) rows.push(["grid", `${J.grid.width} × ${J.grid.height} cells at ${J.grid.resolution_m} m; origin ${J.grid.origin[0].toFixed(2)}, ${J.grid.origin[1].toFixed(2)}`]);
+  rows.push(["time", `${J.elapsed_s} s`]);
+  $("#mxstats").innerHTML = rows.map(([k, v]) => `<tr><td>${k}</td><td>${v}</td></tr>`).join("");
+  $("#mxfiles").innerHTML = r.files.filter((f) => f !== "preview.png")
+    .map((f) => `<a class="vw-btn small${f === "map_export.zip" ? " primary" : ""}" href="${url(f)}" download title="${kb(r.sizes[f])}">${f === "map_export.zip" ? "all (zip)" : f}</a>`).join("");
+}
+$("#mxrun").onclick = async () => {
+  $("#mxmsg").textContent = "exporting… (large maps take a few minutes)"; $("#mxrun").disabled = true;
+  try { const r = await vw.api("/api/mapexport/run", mxOpts()); renderMx(r.result); $("#mxmsg").textContent = ""; }
+  catch (e) { $("#mxmsg").textContent = e.message || e; }
+  $("#mxrun").disabled = false;
+};
+let mxRun = null;
+vw.on("state", (s) => {  // the shown run's latest export, when the run changes
+  if (s.run === mxRun) return;
+  mxRun = s.run;
+  vw.api("/api/mapexport/last").then((r) => renderMx(r.result), () => renderMx(null));
+});
+(async () => { try { const i = await vw.api("/api/mapexport/info"); if (!i.available) { $("#mxrun").disabled = true; $("#mxmsg").textContent = i.why; } } catch { /* */ } })();

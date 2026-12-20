@@ -205,6 +205,29 @@
       <a class="vw-btn small" id="dldxf" href="/api/walls/download?kind=dxf" download>DXF</a></div>
     <table class="vw-kv" id="wallmetrics"></table>
   </div>
+  <div class="vw-card"><h3>Export map <span class="vw-right vw-hint">for a localisation program</span></h3>
+    <div class="vw-form">
+      <label title="points: a voxel-filtered point cloud (PCD, PLY: NDT / ICP localisers); grid: an occupancy grid (PGM + YAML, ROS map_server: AMCL, Nav2)">type</label>
+      <span class="vw-seg vw-fill" id="mxtype"><button data-v="both" class="on">both</button><button data-v="points">point cloud</button><button data-v="grid">grid</button></span>
+      <label for="mxvoxel" title="the point cloud's voxel filter: one point (the centroid) per voxel">voxel (m)</label>
+      <input id="mxvoxel" type="number" step="0.01" min="0.01" max="1" value="0.05">
+      <label for="mxres" title="the occupancy grid's cell size">grid cell (m)</label>
+      <input id="mxres" type="number" step="0.01" min="0.01" max="1" value="0.05">
+      <label title="the exported frame's origin as a pose in the SLAM frame (which starts at the first scan): x, y in m, yaw in degrees">origin x, y, yaw</label>
+      <span class="vw-row" style="margin: 0; flex-wrap: nowrap"><input id="mxox" type="number" step="0.1" value="0" style="width: 33%">
+        <input id="mxoy" type="number" step="0.1" value="0" style="width: 33%"><input id="mxoyaw" type="number" step="1" value="0" style="width: 33%"></span>
+    </div>
+    <div class="vw-grid2">
+      <label class="vw-switch" title="rotate the map so that the dominant wall direction lies along x (estimated from the walls, modulo 90 degrees)"><input type="checkbox" id="mxalign" checked> align to axes</label>
+      <label class="vw-switch" title="put the exported frame's origin at the map's lower-left corner (all coordinates positive)"><input type="checkbox" id="mxcorner"> origin at corner</label>
+    </div>
+    <div class="vw-row"><button class="vw-btn primary" id="mxrun">Export map</button><span class="vw-hint" id="mxmsg"></span></div>
+    <div id="mxresult" style="display: none">
+      <img id="mxpreview" alt="the exported map" style="width: 100%; border: 1px solid var(--vw-line); border-radius: 5px; margin: 4px 0">
+      <table class="vw-kv" id="mxstats"></table>
+      <div class="vw-row" id="mxfiles"></div>
+    </div>
+  </div>
   <div class="vw-card"><h3>Size</h3><div id="mapsize" class="vw-hint">–</div></div>
   <div class="vw-card"><h3>Display</h3>
     <div class="vw-row">colouring <span class="vw-seg" id="colour"><button data-v="uniform" class="on">one</button><button data-v="submap">per submap</button>

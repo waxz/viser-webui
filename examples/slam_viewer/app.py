@@ -29,6 +29,7 @@ import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from cad_map import LABELS as CAD_LABELS, CadMap  # noqa: E402
+from map_exporter import MapExporter  # noqa: E402
 from gpu_jobs import GpuJobs  # noqa: E402
 from loop_editor import Editor  # noqa: E402
 from viser_webui import ApiError, File, PerfMonitor, Views, WebUI  # noqa: E402
@@ -813,6 +814,7 @@ def main():
     feed.on_first_map = frame_new
     editor = Editor(ui, feed, runs, mod)
     cadm = CadMap(runs, mod, Path(a.cad_cv) if a.cad_cv else Path(a.slam_viewer).resolve().parent / "cpp_frontend/build/cad_cv")
+    mexp = MapExporter(runs, mod, Path(a.slam_viewer).resolve().parent / "scripts/map_export.py")
     gpu = GpuJobs(runs, mod, a.gpu_python,
                   Path(a.gpu_script) if a.gpu_script else Path(a.slam_viewer).resolve().parent / "scripts/bench/gpu_loop_search.py")
 
@@ -931,6 +933,26 @@ def main():
         if not p.exists():
             raise ApiError("extract the walls first")
         return File(p, f"{feed.run}-walls.{kind}", {"dxf": "application/dxf", "svg": "image/svg+xml", "json": "application/json"}[kind])
+
+    # ---- map export for localisation (point cloud / occupancy grid) of the shown run -----------------------------------
+    ui.get("/api/mapexport/info")(wrap(lambda q: mexp.info()))
+    ui.get("/api/mapexport/last")(wrap(lambda q: {"result": mexp.latest(feed.run or "")}))
+
+    @ui.post("/api/mapexport/run")
+    def mapexport_run(b):
+        try:
+            return {"result": mexp.export(feed.run or "", b)}
+        except (ValueError, RuntimeError, subprocess.TimeoutExpired) as e:
+            raise ApiError(str(e)) from None
+
+    @ui.get("/api/mapexport/download")
+    def mapexport_download(q):
+        name = str(q.get("name", "map_export.zip"))
+        try:
+            p, ctype = mexp.file(feed.run or "", str(q.get("id", "")), name)
+        except ValueError as e:
+            raise ApiError(str(e)) from None
+        return File(p, f"{feed.run}-{q.get('id', '')}-{name}", ctype)
 
     # ---- offline GPU jobs on finished runs ---------------------------------------------------------------------------
     # ---- the CAD map of the shown run --------------------------------------------------------------------------------
