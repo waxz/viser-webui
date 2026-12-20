@@ -947,6 +947,22 @@ def main():
             morigin.set(float(b["x"]), float(b["y"]), float(b["yaw_deg"]))
         return {"origin": morigin.state()}
 
+    @ui.get("/api/mapexport/preview")
+    def mapexport_preview(q):  # the shown run's wall points for the live preview (cached per run)
+        try:
+            return mexp.preview(feed.run or "")
+        except ValueError as e:
+            raise ApiError(str(e)) from None
+
+    @ui.post("/api/mapexport/focus")
+    def mapexport_focus(b):  # the camera straight above the origin, the exported frame's x to the right, y up
+        o = morigin.state()
+        span = max(5.0, min(500.0, float(b.get("span", 25.0))))
+        yaw = math.radians(o["yaw_deg"])
+        ux, uy = -math.sin(yaw), math.cos(yaw)  # the exported +y, up on the screen (as the Top view, the eye a hair behind it)
+        ui.set_camera((o["x"] - 1e-3 * span * ux, o["y"] - 1e-3 * span * uy, span), (o["x"], o["y"], 0.0), up=(ux, uy, 0.0))
+        return {"origin": o}
+
     @ui.post("/api/mapexport/suggest")
     def mapexport_suggest(b):  # "align": the yaw onto the walls; "corner": the position at the lower-left corner
         try:

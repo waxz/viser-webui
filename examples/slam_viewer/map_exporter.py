@@ -5,6 +5,7 @@ Each export is kept with the run (<run>/map_export/<time>/), with a zip of all i
 """
 from __future__ import annotations
 
+import base64
 import importlib.util
 import json
 import math
@@ -24,6 +25,7 @@ class MapExporter:
     def __init__(self, runs, mod, script: Path):
         self.runs, self.mod, self.script = runs, mod, Path(script)
         self._me = None  # the exporter module (suggest() runs in-process)
+        self._pv: dict[str, dict] = {}  # run -> its preview data (computed once)
 
     def _module(self):
         if self._me is None:
@@ -31,6 +33,21 @@ class MapExporter:
             self._me = importlib.util.module_from_spec(spec)
             spec.loader.exec_module(self._me)
         return self._me
+
+    def preview(self, rid: str) -> dict:
+        """The run's wall points for the panel's live preview: voxel centroids in the SLAM frame (int32 cm) with their
+        hit counts (uint16), and the trajectory (int32 cm), base64; the panel transforms and filters them itself."""
+        if rid not in self._pv:
+            import numpy as np
+
+            _, scans, traj = self._inputs(rid)
+            r = self._module().preview_points(str(scans), str(traj))
+            b64 = lambda a: base64.b64encode(np.ascontiguousarray(a).tobytes()).decode()
+            self._pv = {rid: {"run": rid, "res": r["res"], "n": int(len(r["points"])), "hits": r["hits"],
+                              "pts": b64(np.round(r["points"] * 100).astype("<i4")),
+                              "cnt": b64(np.minimum(r["counts"], 65535).astype("<u2")),
+                              "traj": b64(np.round(r["trajectory"] * 100).astype("<i4"))}}
+        return self._pv[rid]
 
     def suggest(self, rid: str, what: str, origin) -> dict:
         """An origin pose for the editor: "align" turns the yaw onto the walls, "corner" moves to the lower-left."""

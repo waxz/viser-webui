@@ -224,7 +224,10 @@
       <button class="vw-btn small" id="mxalign" title="turn the origin's yaw onto the dominant wall direction (from the walls, modulo 90 degrees)">align to walls</button>
       <button class="vw-btn small" id="mxcorner" title="move the origin to the map's lower-left corner in the current orientation (all coordinates positive)">origin at corner</button>
       <button class="vw-btn small ghost" id="mxreset" title="the SLAM frame's origin: 0, 0, 0">reset</button>
+      <button class="vw-btn small" id="mxfocus" title="the 3D view straight above the origin, turned so the exported frame's x points right and y up">focus origin</button>
     </div>
+    <div class="vw-hint" style="display: flex; justify-content: space-between; margin-top: 4px"><span>preview: the map as exported (walls)</span><span id="mxpvinfo"></span></div>
+    <canvas id="mxcanvas" style="width: 100%; height: 280px; display: block; border: 1px solid var(--vw-line); border-radius: 5px; background: #fff; touch-action: none"></canvas>
     <div class="vw-row"><button class="vw-btn primary" id="mxrun">Export map</button><span class="vw-hint" id="mxmsg"></span></div>
     <div id="mxresult" style="display: none">
       <img id="mxpreview" alt="the exported map" style="width: 100%; border: 1px solid var(--vw-line); border-radius: 5px; margin: 4px 0">

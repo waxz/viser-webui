@@ -590,6 +590,7 @@ function setOriginFields(o) {
   if (!o) return;
   $("#mxox").value = o.x.toFixed(3); $("#mxoy").value = o.y.toFixed(3); $("#mxoyaw").value = o.yaw_deg.toFixed(2);
   if ("edit" in o) $("#mxedit").checked = $("#showorigin").checked = o.edit;
+  drawPreview();
 }
 vw.on("mx-origin", setOriginFields);
 const pushOrigin = () => { const [x, y, yaw_deg] = mxOrigin(); vw.api("/api/mapexport/origin", { x, y, yaw_deg }).catch(err); };
@@ -609,3 +610,89 @@ async function suggest(what) {
 $("#mxalign").onclick = () => suggest("align");
 $("#mxcorner").onclick = () => suggest("corner");
 $("#mxreset").onclick = () => { setOriginFields({ x: 0, y: 0, yaw_deg: 0 }); pushOrigin(); };
+
+// ---- the live preview: the run's wall points transformed into the origin's frame and voxel-filtered in the browser,
+// redrawn as the origin, the voxel, the minimum hits or the type change (the full export is not needed to see them)
+let PV = null, pvRun = null, pvQueued = false;
+const b64 = (s, T) => { const b = Uint8Array.from(atob(s), (c) => c.charCodeAt(0)); return new T(b.buffer); };
+async function loadPreview() {
+  if (!S || !S.run || S.run === pvRun) return;
+  pvRun = S.run; PV = null; $("#mxpvinfo").textContent = "loading…"; drawPreview();
+  try {
+    const r = await vw.api("/api/mapexport/preview");
+    const p = b64(r.pts, Int32Array), t = b64(r.traj, Int32Array);
+    PV = { res: r.res, n: r.n, x: new Float32Array(r.n), y: new Float32Array(r.n), c: b64(r.cnt, Uint16Array),
+           tx: new Float32Array(t.length / 2), ty: new Float32Array(t.length / 2) };
+    for (let i = 0; i < r.n; i++) { PV.x[i] = p[2 * i] / 100; PV.y[i] = p[2 * i + 1] / 100; }
+    for (let i = 0; i < t.length / 2; i++) { PV.tx[i] = t[2 * i] / 100; PV.ty[i] = t[2 * i + 1] / 100; }
+    $("#mxpvinfo").textContent = "";
+  } catch (e) { $("#mxpvinfo").textContent = e.message || e; }
+  drawPreview();
+}
+function drawPreview() {
+  if (pvQueued) return;
+  pvQueued = true;
+  requestAnimationFrame(() => { pvQueued = false; renderPreview(); });
+}
+function renderPreview() {
+  const cv = $("#mxcanvas"), d = devicePixelRatio || 1, W = cv.clientWidth, H = cv.clientHeight;
+  if (!W || !H) return;
+  if (cv.width !== W * d || cv.height !== H * d) { cv.width = W * d; cv.height = H * d; }
+  const g = cv.getContext("2d"); g.setTransform(d, 0, 0, d, 0, 0); g.clearRect(0, 0, W, H);
+  if (!PV) { g.fillStyle = "#888"; g.font = "12px system-ui"; g.fillText(S && S.run ? "loading the map…" : "show a finished run", 10, 20); return; }
+  const [ox, oy, oyaw] = mxOrigin(), c = Math.cos(oyaw * Math.PI / 180), sn = Math.sin(oyaw * Math.PI / 180);
+  const type = vw.seg($("#mxtype")), grid = type === "grid";
+  const cell = Math.max(PV.res, grid ? Number($("#mxres").value) || 0.05 : Number($("#mxvoxel").value) || 0.05);
+  const vmin = Math.max(1, Number($("#mxvmin").value) || 1);
+  // origin transform, then the voxel filter (sum of hits per cell, centroid)
+  const bins = new Map();
+  for (let i = 0; i < PV.n; i++) {
+    const dx = PV.x[i] - ox, dy = PV.y[i] - oy, xe = c * dx + sn * dy, ye = -sn * dx + c * dy;
+    const k = Math.floor(xe / cell) * 1048576 + Math.floor(ye / cell), w = PV.c[i];
+    const b = bins.get(k);
+    if (b) { b[0] += xe * w; b[1] += ye * w; b[2] += w; } else bins.set(k, [xe * w, ye * w, w]);
+  }
+  const X = [], Y = [];
+  for (const b of bins.values()) if (b[2] >= vmin) { X.push(b[0] / b[2]); Y.push(b[1] / b[2]); }
+  if (!X.length) return;
+  // the view: the kept points' extent (robust), the origin always inside
+  const q = (A, f) => { const s = Float32Array.from(A).sort(); return s[Math.floor(f * (s.length - 1))]; };
+  let x0 = Math.min(q(X, 0.002), 0), x1 = Math.max(q(X, 0.998), 0), y0 = Math.min(q(Y, 0.002), 0), y1 = Math.max(q(Y, 0.998), 0);
+  const pad = 0.04 * Math.max(x1 - x0, y1 - y0, 1); x0 -= pad; x1 += pad; y0 -= pad; y1 += pad;
+  const sc = Math.min(W / (x1 - x0), H / (y1 - y0)), mx = (W - (x1 - x0) * sc) / 2, my = (H - (y1 - y0) * sc) / 2;
+  const U = (x) => mx + (x - x0) * sc, V = (y) => H - my - (y - y0) * sc;
+  // the exported frame's grid lines (every 1, 5, 10 ... m)
+  const step = [1, 2, 5, 10, 20, 50, 100].find((s) => s * sc > 40) || 100;
+  g.strokeStyle = "#f0f0f2"; g.lineWidth = 1;
+  for (let x = Math.ceil(x0 / step) * step; x <= x1; x += step) { g.beginPath(); g.moveTo(U(x), 0); g.lineTo(U(x), H); g.stroke(); }
+  for (let y = Math.ceil(y0 / step) * step; y <= y1; y += step) { g.beginPath(); g.moveTo(0, V(y)); g.lineTo(W, V(y)); g.stroke(); }
+  // the walls: points or grid cells
+  g.fillStyle = "#28282e";
+  const px = Math.max(1, grid ? cell * sc : 1.4);
+  for (let i = 0; i < X.length; i++) {
+    if (grid) g.fillRect(U(Math.floor(X[i] / cell) * cell), V(Math.floor(Y[i] / cell) * cell + cell), px, px);
+    else g.fillRect(U(X[i]) - px / 2, V(Y[i]) - px / 2, px, px);
+  }
+  // the trajectory in the exported frame
+  g.strokeStyle = "#f47230"; g.lineWidth = 1.5; g.beginPath();
+  for (let i = 0; i < PV.tx.length; i++) {
+    const dx = PV.tx[i] - ox, dy = PV.ty[i] - oy, u = U(c * dx + sn * dy), v = V(-sn * dx + c * dy);
+    if (i) g.lineTo(u, v); else g.moveTo(u, v);
+  }
+  g.stroke();
+  // the origin: x (red), y (green)
+  const ou = U(0), ov = V(0), L = 26;
+  g.lineWidth = 3;
+  g.strokeStyle = "#dc2626"; g.beginPath(); g.moveTo(ou, ov); g.lineTo(ou + L, ov); g.stroke();
+  g.strokeStyle = "#16a34a"; g.beginPath(); g.moveTo(ou, ov); g.lineTo(ou, ov - L); g.stroke();
+  g.fillStyle = "#555"; g.font = "11px system-ui";
+  g.fillText(`${X.length.toLocaleString()} ${grid ? "cells" : "points"} · ${cell.toFixed(2)} m · ≥ ${vmin} hits · grid ${step} m`, 6, H - 6);
+  g.fillText(`x ${x0.toFixed(1)} … ${x1.toFixed(1)} m, y ${y0.toFixed(1)} … ${y1.toFixed(1)} m`, 6, 14);
+}
+vw.on("mx-origin", drawPreview);
+for (const id of ["#mxox", "#mxoy", "#mxoyaw", "#mxvoxel", "#mxvmin", "#mxres"]) $(id).addEventListener("input", drawPreview);
+$("#mxtype").addEventListener("change", drawPreview);
+$("#mxfocus").onclick = () => { pushOrigin(); vw.api("/api/mapexport/focus", { span: 25 }).catch(err); };
+vw.on("state", () => loadPreview());
+vw.onTab(() => requestAnimationFrame(drawPreview));
+addEventListener("resize", drawPreview);
