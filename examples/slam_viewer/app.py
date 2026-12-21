@@ -29,6 +29,7 @@ import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from cad_map import LABELS as CAD_LABELS, CadMap  # noqa: E402
+from lio_view import LioView  # noqa: E402
 from localizer import Localizer  # noqa: E402
 from map_exporter import MapExporter, OriginEditor  # noqa: E402
 from gpu_jobs import GpuJobs  # noqa: E402
@@ -783,6 +784,12 @@ def main():
                     help="the GPU loop search (default: <slam-viewer>/../scripts/bench/gpu_loop_search.py)")
     ap.add_argument("--maps", default="/mnt/disk-1/datasets/slam_maps",
                     help="the map library: Export map (Map tab) writes here, the Loc tab loads from here")
+    ap.add_argument("--lio-data", default="/mnt/disk-1/datasets/lio",
+                    help="the LIO tab's recordings (*.lid) and bags (ROS 1 / ROS 2, .mcap)")
+    ap.add_argument("--lio-ref", default=str(Path.home() / "dev/lio_ref"),
+                    help="lio_ref (FAST-LIO2 on fastmq): its build/bin/fast_lio_fastmq and config/*.yaml, the LIO tab's front end")
+    ap.add_argument("--lio-python", default=str(Path.home() / ".venv-slam/bin/python"),
+                    help="a Python with rosbags and fastmq (the LIO tab's bag conversion and live bag player)")
     ap.add_argument("--loc-python", default=str(Path.home() / ".venv-slam/bin/python"),
                     help="a Python with numpy, scipy and small_gicp for the localization runs (Loc tab)")
     a = ap.parse_args()
@@ -802,7 +809,9 @@ def main():
         return next((d.get("gt") for d in mod.datasets(runs.extra) if d.get("name") == name), None)
     feed.gt_lookup = gt_of_run
     loc = None  # the Loc tab's localizer (below): its map frames the view while a localization run is shown
-    views = Views(ui, bounds=lambda: (loc.bounds() if loc else None) or feed.bounds())
+    lio = None  # the LIO tab (below): its scan frames the view in the LIO mode
+    views = Views(ui, bounds=lambda: (lio.bounds() if lio and loc and loc.view == "lio" else None)
+                  or (loc.bounds() if loc else None) or feed.bounds())
 
     def robot_view():
         e = feed.last
@@ -826,6 +835,8 @@ def main():
     locpose = OriginEditor(ui, path="/loc_init_pose", topic="loc-pose")
     loc = Localizer(ui, feed, runs, mod, a.loc_python, Path(a.slam_viewer).resolve().parent / "scripts/localize.py", locpose,
                     Path(a.maps))
+    lio = LioView(ui, loc, Path(a.slam_viewer).resolve().parent, a.lio_python, Path(a.lio_data), Path(a.lio_ref))
+    loc.view_hooks = [lambda mode: lio.draw()]
     gpu = GpuJobs(runs, mod, a.gpu_python,
                   Path(a.gpu_script) if a.gpu_script else Path(a.slam_viewer).resolve().parent / "scripts/bench/gpu_loop_search.py")
 
@@ -1010,6 +1021,17 @@ def main():
     ui.post("/api/loc/preview")(wrap(lambda b: loc.preview(b)))
     ui.post("/api/loc/view")(wrap(lambda b: loc.set_view(str(b.get("view", "slam")))))
     ui.get("/api/loc/view")(wrap(lambda q: {"view": loc.view}))
+    # ---- the LIO tab: a lidar-inertial recording replayed over fastmq and shown live ------------------------------
+    ui.get("/api/lio/sources")(wrap(lambda q: lio.sources()))
+    ui.post("/api/lio/convert")(wrap(lambda b: lio.convert(str(b.get("bag", "")))))
+    ui.post("/api/lio/play")(wrap(lambda b: lio.play(str(b.get("source", "")), float(b.get("speed", 1.0)),
+                                                     str(b.get("front", "none")), str(b.get("config", "")))))
+    ui.get("/api/lio/runs")(wrap(lambda q: lio.runs()))
+    ui.post("/api/lio/run")(wrap(lambda b: lio.load_run(str(b.get("id", "")))))
+    ui.post("/api/lio/cursor")(wrap(lambda b: lio.set_cursor(b.get("i"))))
+    ui.post("/api/lio/ctl")(wrap(lambda b: lio.control(str(b.get("cmd", "")), float(b.get("value", 0.0)))))
+    ui.get("/api/lio/state")(wrap(lambda q: lio.state()))
+    ui.post("/api/lio/display")(wrap(lambda b: lio.set_display(b)))
     ui.get("/api/loc/analysis")(wrap(lambda q: loc.analysis_public(str(q.get("job", "")))))
     ui.get("/api/loc/compare")(wrap(lambda q: loc.compare_table(str(q.get("job", "")))))
     ui.post("/api/loc/compare")(wrap(lambda b: loc.set_compare(list(b.get("jobs") or []))))
