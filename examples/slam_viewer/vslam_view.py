@@ -245,7 +245,7 @@ class VslamView(LioView):
         o3 = {"available": self.vso is not None and orb.exists() and voc.exists(), "needs": f"{orb} (github.com/waxz/orbslam3-dev)"}
         cpp = self.root / "vslam" / "cpp" / "build" / "vslam"
         o1 = {"available": self.vso is not None and cpp.exists(), "needs": f"{cpp} (slam-dev, vslam/README.md: cmake)"}
-        return {"stereo_map": {"label": "stereo odometry with a local map (ours, C++)", **o1, "cmd": lambda rec, info, out: [str(cpp), str(rec), "--stream", "--out", str(out)]},
+        return {"stereo_map": {"label": "stereo + IMU with a local map (ours, C++)", **o1, "cmd": lambda rec, info, out: [str(cpp), str(rec), "--stream", "--out", str(out)]},
                 "stereo_vo": {"label": "stereo odometry (ours)", **ours, "cmd": lambda rec, info, out: [str(py), str(vo), str(rec)]},
                 "stereo_vo_gyro": {"label": "stereo odometry + gyro (ours)", **ours, "cmd": lambda rec, info, out: [str(py), str(vo), str(rec), "--gyro"]},
                 "orbslam3": {"label": "ORB-SLAM3 stereo", **o3, "cmd": lambda rec, info, out: [str(orb), str(voc), str(self.orb / "config" / info["orbslam3"]), str(rec), "stereo", str(out)]},
