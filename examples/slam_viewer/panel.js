@@ -1200,7 +1200,7 @@ async function loadVs() {
   sel.innerHTML = VS.recordings.map((r) => `<option value="${r.path}" ${r.error ? "disabled" : ""}>${r.name}${r.error ? " (not usable)" : ` · ${fmt(r.duration, 0)} s`}</option>`).join("") || `<option value="">no .cam recording in ${VS.data_dir}</option>`;
   if (cur && [...sel.options].some((o) => o.value === cur)) sel.value = cur;
   f.innerHTML = Object.entries(VS.front_ends).map(([k, e]) => `<option value="${k}" ${e.available ? "" : "disabled"} title="${e.available ? "" : `needs ${e.needs}`}">${e.label}${e.available ? "" : " (not built)"}</option>`).join("");
-  f.value = cf && VS.front_ends[cf] ? cf : "stereo_vo_gyro";
+  f.value = cf && VS.front_ends[cf] ? cf : (VS.front_ends.stereo_map || {}).available ? "stereo_map" : "stereo_vo_gyro";
   $("#vsdata").textContent = VS.data_dir;
   vsAbout(); vsRuns(VS.runs);
 }

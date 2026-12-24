@@ -3,7 +3,7 @@
 Recordings under --cam-data: NAME.cam (images and the camera's IMU) with NAME.json (calibration, ground truth); slam-dev vslam/README.md
 describes both, and the stream VSO1. A front end is a program that plays a recording itself and writes that stream to its standard output:
 the camera IMU's pose of every frame, the corners it follows, numbered map points, and at the end the corrected path. It takes pause, resume, speed and
-stop on its standard input. Here: slam-dev's stereo odometry (the cookbook's) and ORB-SLAM3 (--orbslam3, GPL, its own repository).
+stop on its standard input. Here: slam-dev's stereo odometry in C++, the cookbook's short one, and ORB-SLAM3 (--orbslam3, GPL, its own repository).
 
 Everything that is not about cameras comes from the LIO tab (LioView): the 3D view (map, trajectory with error colours, ground truth), the
 score against the ground truth, finished runs from their folders. A run folder (runs/<id>/ under the recordings) holds what the LIO tab's
@@ -243,7 +243,10 @@ class VslamView(LioView):
         orb, voc = self.orb / "build" / "run_cam", self.orb / "ORB_SLAM3" / "Vocabulary" / "ORBvoc.txt"
         ours = {"available": self.vso is not None and vo.exists() and py.exists(), "needs": f"{vo} and a Python with OpenCV (--vslam-python: {py})"}
         o3 = {"available": self.vso is not None and orb.exists() and voc.exists(), "needs": f"{orb} (github.com/waxz/orbslam3-dev)"}
-        return {"stereo_vo": {"label": "stereo odometry (ours)", **ours, "cmd": lambda rec, info, out: [str(py), str(vo), str(rec)]},
+        cpp = self.root / "vslam" / "cpp" / "build" / "vslam"
+        o1 = {"available": self.vso is not None and cpp.exists(), "needs": f"{cpp} (slam-dev, vslam/README.md: cmake)"}
+        return {"stereo_map": {"label": "stereo odometry with a local map (ours, C++)", **o1, "cmd": lambda rec, info, out: [str(cpp), str(rec), "--stream", "--out", str(out)]},
+                "stereo_vo": {"label": "stereo odometry (ours)", **ours, "cmd": lambda rec, info, out: [str(py), str(vo), str(rec)]},
                 "stereo_vo_gyro": {"label": "stereo odometry + gyro (ours)", **ours, "cmd": lambda rec, info, out: [str(py), str(vo), str(rec), "--gyro"]},
                 "orbslam3": {"label": "ORB-SLAM3 stereo", **o3, "cmd": lambda rec, info, out: [str(orb), str(voc), str(self.orb / "config" / info["orbslam3"]), str(rec), "stereo", str(out)]},
                 "orbslam3_vi": {"label": "ORB-SLAM3 stereo + IMU", **o3, "cmd": lambda rec, info, out: [str(orb), str(voc), str(self.orb / "config" / info["orbslam3"]), str(rec), "inertial", str(out)]}}
@@ -266,7 +269,7 @@ class VslamView(LioView):
         run = VRun(self.runs_dir / rid, {"id": rid, "source": str(rec), "source_name": rec.stem, "front": front, "front_label": fe["label"], "config_name": "", "speed": speed,
                                          "started": time.time(), "gt": gt, "gt_shift": info.get("gt_shift", 0.0), "T_base_imu": info["T_base_imu"], "protocol": PROTOCOL}, write=True)
         cmd = fe["cmd"](rec, info, run.dir / "orb")
-        cmd += ["--speed", str(speed)] if front.startswith("stereo_vo") else [str(speed), "--stream"]
+        cmd += ["--speed", str(speed)] if front.startswith("stereo_") else [str(speed), "--stream"]
         log = open(run.dir / "front_end.log", "w")
         proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=log)
         log.close()
