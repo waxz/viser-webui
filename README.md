@@ -149,6 +149,12 @@ with markers at both ends, the live scan and the robot. The panel can:
   that loop. Every edit re-optimises the 2-D pose graph (`graph_edit.py`: sparse Gauss-Newton, Cauchy on untrusted
   loops), can be undone, and can be scored and exported (edited.tum). A corridor match drops its along-axis part.
 
+- run **visual SLAM** live (Visual tab): a stereo camera recording through slam-dev's stereo odometry or ORB-SLAM3
+  ([orbslam3-dev](https://github.com/waxz/orbslam3-dev)): the image with its tracked points, the map, the path coloured by its error, live and corrected scores,
+  finished runs image by image. Any program that writes slam-dev's `vslam/README.md` stream can be added (`--cam-data`, `--orbslam3`, `--vslam-python`);
+- run **3-D lidar-inertial SLAM** live (LIO tab): a recording or a bag is replayed over fastmq into slam-dev's `slam3d`, FAST-LIO2 or
+  GLIM; the map, the trajectory, per-scan diagnostics and the error against a ground truth are shown, and every run is recorded.
+
 - show each submap's **clear area** (`ct_frontend --free-space`: laser beams clear ghost points, locally in each
   submap and globally across overlapping submaps at the current poses).
 

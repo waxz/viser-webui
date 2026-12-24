@@ -926,10 +926,11 @@ vw.onTab((name) => { if (name === "loc") loadLoc(); });
 
 // ---- LIO tab: a lidar-inertial recording (or a bag) replayed over fastmq, shown live -----------------------------------
 let LIOSRC = null, lioPoll = null, lioState = null;
-const LIO_LAYERS = { scan: "current scan", accumulated: "kept scans", path: "odometry path", axes: "robot axes" };
-const LIO_LAYERS_RUN = { scan: "registered scan", accumulated: "map", path: "trajectory", wheel: "wheel odometry", axes: "body axes" };
+const LIO_LAYERS = { scan: "current scan", accumulated: "kept scans", path: "odometry path", gt: "ground truth", axes: "robot axes" };
+const LIO_LAYERS_RUN = { scan: "registered scan", accumulated: "map", path: "trajectory", error: "error colours", backend: "back end (optimised)", gt: "ground truth", wheel: "wheel odometry", axes: "body axes" };
 const FLAG_INFO = { degenerate: "weakest translation direction < 2 % of the strongest", few_matches: "< 50 plane matches",
-  imu_gap: "IMU gap > 50 ms", diverging: "speed, biases or gravity out of range", slow: "processing longer than the scan period", no_points: "scan skipped: no points" };
+  imu_gap: "IMU gap > 50 ms", diverging: "speed, biases or gravity out of range", slow: "processing longer than the scan period", no_points: "scan skipped: no points",
+  lost: "no acceptable match: the pose is only predicted" };
 async function loadLio() {
   try { LIOSRC = await vw.api("/api/lio/sources"); } catch (e) { $("#lioabout").textContent = e.message || e; return; }
   const sel = $("#liosrc"), cur = sel.value;
@@ -939,22 +940,40 @@ async function loadLio() {
     (bag ? `<optgroup label="bags (played live, or convert first)">${bag}</optgroup>` : "") || `<option value="">nothing in ${LIOSRC.data_dir}</option>`;
   if (cur && [...sel.options].some((o) => o.value === cur)) sel.value = cur;
   $("#liodata").textContent = LIOSRC.data_dir;
-  const fe = LIOSRC.front_ends.lio_ref, cfg = $("#liocfg"), cc = cfg.value;
-  $("#liofront").querySelector('option[value="lio_ref"]').disabled = !fe.available;
-  cfg.innerHTML = fe.configs.map((c) => `<option>${c}</option>`).join("");
-  if (cc && fe.configs.includes(cc)) cfg.value = cc;
-  cfg.style.display = $("#liofront").value === "lio_ref" ? "" : "none";
+  for (const [k, fe] of Object.entries(LIOSRC.front_ends)) {
+    const o = $("#liofront").querySelector(`option[value="${k}"]`);
+    if (o) { o.disabled = !fe.available; o.title = fe.available ? fe.bin : `build it first: ${fe.bin}`; }
+  }
+  lioConfigs();
+  lioGtOptions($("#liogt"), true);
   renderRuns(LIOSRC.runs);
   lioAbout();
 }
-$("#liofront").onchange = () => { $("#liocfg").style.display = $("#liofront").value === "lio_ref" ? "" : "none"; };
+function lioConfigs() {  // the chosen front end's configurations
+  const f = $("#liofront").value, fe = LIOSRC && LIOSRC.front_ends[f], cfg = $("#liocfg"), cc = cfg.value;
+  cfg.style.display = fe ? "" : "none";
+  $("#liogtrow").style.display = fe ? "" : "none";
+  if (!fe) return;
+  cfg.innerHTML = fe.configs.map((c) => `<option>${c}</option>`).join("");
+  cfg.value = cc && fe.configs.includes(cc) ? cc : fe.default;
+}
+function lioGtOptions(sel, auto) {  // auto / none / every ground truth file under the data folder
+  if (!LIOSRC) return;
+  const cur = sel.value, s = lioSel();
+  const matched = s && s.gt ? s.gt.split("/").pop() : null;
+  sel.innerHTML = (auto ? `<option value="auto">auto${matched ? `: ${matched}` : " (no match)"}</option>` : "") + `<option value="none">none</option>` +
+    LIOSRC.ground_truths.map((g) => `<option value="${g.path}">${g.name}</option>`).join("");
+  if (cur && [...sel.options].some((o) => o.value === cur)) sel.value = cur;
+}
+$("#liofront").onchange = lioConfigs;
 function renderRuns(runs) {
   const cur = lioState && lioState.run ? lioState.run.id : "";
-  $("#lioruns").innerHTML = "<thead><tr><th>run</th><th>source</th><th>scans</th><th>ms</th><th>flags</th><th></th></tr></thead><tbody>" +
+  const ateCell = (a) => !a ? "–" : Object.entries(a).map(([k, v]) => `${k === "odometry" ? "" : k + " "}<b>${fmt(v, 3)}</b>`).join("<br>");
+  $("#lioruns").innerHTML = "<thead><tr><th>run</th><th>source</th><th>scans</th><th>ATE (m)</th><th>ms</th><th>flags</th><th></th></tr></thead><tbody>" +
     (runs.map((r) => `<tr class="${r.id === cur ? "sel" : ""}"><td title="${r.id}">${r.id.slice(0, 15)}${r.finished ? "" : " <span class='vw-pill warn'>open</span>"}${r.stopped ? " <span class='vw-pill'>stopped</span>" : ""}</td>` +
-      `<td>${(r.source || "").split("/").pop()}<br><span class="vw-hint">${r.front} · ${r.config || ""}</span></td><td>${r.scans ?? "–"}${r.skipped ? ` (+${r.skipped} skipped)` : ""}</td>` +
+      `<td>${(r.source || "").split("/").pop()}<br><span class="vw-hint">${r.front} · ${r.config || ""}</span></td><td>${r.scans ?? "–"}${r.skipped ? ` (+${r.skipped} skipped)` : ""}</td><td>${ateCell(r.ate)}</td>` +
       `<td>${fmt(r.mean_ms, 1)}</td><td>${Object.entries(r.flags || {}).map(([k, v]) => `<span class="vw-pill warn" title="${FLAG_INFO[k] || ""}">${k} ${v}</span>`).join(" ") || "<span class='vw-pill ok'>none</span>"}</td>` +
-      `<td><button class="vw-btn small" data-run="${r.id}">Show</button></td></tr>`).join("") || `<tr><td colspan="6" class="vw-hint">no runs yet: play a recording with the lio_ref front end</td></tr>`) + "</tbody>";
+      `<td><button class="vw-btn small" data-run="${r.id}">Show</button></td></tr>`).join("") || `<tr><td colspan="7" class="vw-hint">no runs yet: play a recording with a front end</td></tr>`) + "</tbody>";
   for (const b of $("#lioruns").querySelectorAll("button[data-run]")) b.onclick = () =>
     vw.api("/api/lio/run", { id: b.dataset.run }).then((r) => { lioState = r; lioCursorSet = false; renderLio(); }, err);
 }
@@ -985,7 +1004,7 @@ function lioAbout() {
     O.count ? `wheel odometry: ${fmt(O.rate_hz, 1)} Hz` : "no wheel odometry",
   ].join("<br>");
 }
-$("#liosrc").onchange = lioAbout;
+$("#liosrc").onchange = () => { lioAbout(); lioGtOptions($("#liogt"), true); };
 $("#liorefresh").onclick = loadLio;
 $("#lioconvert").onclick = async () => {
   try { await vw.api("/api/lio/convert", { bag: $("#liosrc").value }); $("#liojob").textContent = "converting…"; } catch (e) { err(e); return; }
@@ -993,7 +1012,8 @@ $("#lioconvert").onclick = async () => {
 };
 $("#lioplay").onclick = async () => {
   try {
-    lioState = await vw.api("/api/lio/play", { source: $("#liosrc").value, speed: Number($("#liospeed").value), front: $("#liofront").value, config: $("#liocfg").value });
+    lioState = await vw.api("/api/lio/play", { source: $("#liosrc").value, speed: Number($("#liospeed").value), front: $("#liofront").value,
+      config: $("#liocfg").value, gt: $("#liogt").value });
     lioCursorSet = false; renderLio(); lioStartPoll();
   } catch (e) { err(e); }
 };
@@ -1006,6 +1026,7 @@ $("#liocolour").addEventListener("change", () => lioDisp({ colour: vw.seg($("#li
 $("#lioframe").addEventListener("change", () => lioDisp({ frame: vw.seg($("#lioframe")) }));
 $("#lioacc_n").onchange = (e) => lioDisp({ accumulate: Number(e.target.value) });
 $("#liops").onchange = (e) => lioDisp({ point_size: Number(e.target.value) });
+$("#lioerrmax").onchange = (e) => lioDisp({ err_max: Number(e.target.value) });
 function lioStartPoll() { if (!lioPoll) lioPoll = setInterval(refreshLio, 300); }
 async function refreshLio() {
   try { lioState = await vw.api("/api/lio/state"); } catch { return; }
@@ -1021,25 +1042,33 @@ function renderLio() {
   const d = s.display;
   vw.seg($("#liocolour"), d.colour); vw.seg($("#lioframe"), d.frame);
   $("#lioacc_n").value = d.accumulate; $("#liops").value = d.point_size;
-  const front = s.run ? (s.front === "run" ? "run" : "lio_ref") : "none";
+  if (document.activeElement !== $("#lioerrmax")) $("#lioerrmax").value = d.err_max;
+  $("#lioerrrow").style.display = s.gt_live ? "" : "none";
+  const front = s.run ? (s.front === "run" ? "run" : (s.run.info.front || "lio_ref")) : "none";
   $("#liolayers").innerHTML = Object.entries(s.run ? LIO_LAYERS_RUN : LIO_LAYERS).map(([k, label]) =>
     `<label class="vw-switch" style="margin-right: 10px"><input type="checkbox" data-l="${k}" ${d.layers[k] ? "checked" : ""}> ${label}</label>`).join("");
   for (const i of $("#liolayers").querySelectorAll("input[data-l]")) i.onchange = () => lioDisp({ layers: { [i.dataset.l]: i.checked } });
   $("#liopause").innerHTML = s.paused ? "&#9654; Resume" : "&#10074;&#10074; Pause";
   $("#liobar").style.width = `${Math.round(100 * (s.progress || 0))}%`;
   const state = !s.source ? "stopped" : s.ended ? "ended" : s.paused ? "paused" : s.running ? "playing" : "stopped";
-  $("#lioprog").textContent = front === "run" ? `run ${s.run.id} (from its folder) · ${s.source.name}` : s.source ? `${state} · ${s.source.name}${s.source.live_bag ? " (live bag)" : ""}${front === "lio_ref" ? " · lio_ref" : ""} · ${fmt(s.data_s, 1)}${s.duration > 0 ? ` / ${fmt(s.duration, 1)}` : ""} s` +
+  $("#lioprog").textContent = front === "run" ? `run ${s.run.id} (from its folder) · ${s.source.name}` : s.source ? `${state} · ${s.source.name}${s.source.live_bag ? " (live bag)" : ""}${front !== "none" && front !== "run" ? ` · ${s.run.info.front_label || front}` : ""} · ${fmt(s.data_s, 1)}${s.duration > 0 ? ` / ${fmt(s.duration, 1)}` : ""} s` +
     (s.speed_achieved ? ` · ${fmt(s.speed_achieved, 2)}× real time` : "") : "–";
   $("#lioimucard").style.display = s.run ? "none" : "";
   $("#liosensoropts").style.display = s.run ? "none" : "";
   renderLioRun(s);
   const row = (a, b) => `<tr><td>${a}</td><td>${b}</td></tr>`, m = s.meta || {};
+  const G = s.gt_live, emax = d.err_max;
+  const ecol = (e) => e == null ? "#6b7280" : e < emax / 2 ? "#16a34a" : e < emax ? "#ca8a04" : "#dc2626";
+  const gtRow = G ? row("ground truth", `${G.name} · ${G.alignment === "best fit" ? "best SE(3) fit over the poses so far" : G.alignment === "first pose" ? "anchored at the first pose (the path is still short)" : G.alignment}` +
+    (G.err_now != null ? `<br>error now <b style="color: ${ecol(G.err_now)}">${fmt(G.err_now, 3)} m</b> · ATE so far <b>${fmt(G.ate_so_far, 3)} m</b> · max ${fmt(G.err_max_so_far, 3)} m · ${G.poses} poses` : "")) : "";
   $("#liostats").innerHTML = s.run ? [
+    gtRow,
     row("registered scans", `${s.frames} received${s.run.summary ? ` of ${s.run.summary.scans_processed}` : ""} · ${fmt(s.lidar_hz, 1)} Hz`),
     row("wheel odometry", `${s.odom_n || s.run.info.recorded?.wheel || 0} messages`),
     row("latency", s.latency_ms != null ? `${fmt(s.latency_ms, 1)} ms (published → received)` : "–"),
     row("run folder", `<span class="vw-hint">${s.run.dir}</span>`),
   ].join("") : [
+    gtRow,
     row("lidar frames", `${s.frames} · ${s.points.toLocaleString()} points · ${fmt(s.lidar_hz, 1)} Hz`),
     row("sweep span", `${fmt(1000 * s.sweep_span_s, 0)} ms (per-point time: ${(m.point_time_field || []).join(", ") || "–"})`),
     row("IMU", `${s.imu_n} samples · ${fmt(s.imu_hz, 0)} Hz · largest gap ${fmt(1000 * s.imu_gap_max_s, 1)} ms`),
@@ -1055,7 +1084,50 @@ function renderLio() {
     vw.plot($("#lioacc"), [{ name: "|acc|", color: "#7c3aed", xs: S.t, ys: S.acc }], { xlabel: "s", ylabel: "m/s²", hline: [{ y: 9.81, color: "#9ca3af", label: "g" }] });
   }
 }
+function renderLioBench(s) {
+  const R = s.run, B = R && R.bench;
+  $("#liobenchcard").style.display = R ? "" : "none";
+  if (!R) return;
+  const sel = $("#liobenchgt");
+  if (document.activeElement !== sel) {
+    lioGtOptions(sel, true);
+    sel.value = R.info.gt || "none";
+    if (!sel.value) sel.value = "none";
+  }
+  $("#liobenchsub").textContent = B ? (B.gt_name || "") : (s.ended ? "no ground truth" : "scored when the run ends");
+  if (!B || B.error) {
+    $("#liobench").innerHTML = B && B.error ? `<tbody><tr><td class="vw-hint">${B.error}</td></tr></tbody>` :
+      `<tbody><tr><td class="vw-hint">${R.info.gt ? "scored when the run ends" : "choose a ground truth and Score"}</td></tr></tbody>`;
+    for (const c of ["#liob_err", "#liob_drift"]) { const g = $(c).getContext("2d"); g.clearRect(0, 0, $(c).width, $(c).height); }
+    $("#liobenchproto").textContent = "";
+    return;
+  }
+  const Tr = B.trajectories, names = Object.keys(Tr);
+  const cell = (t, f) => (t.error ? "–" : f(t));
+  const rows = [
+    ["ATE RMSE", (t) => `<b>${fmt(t.ate.rmse_m, 3)} m</b>`], ["ATE max", (t) => `${fmt(t.ate.max_m, 3)} m`],
+    ["rotation RMSE", (t) => `${fmt(t.ate.rot_rmse_deg, 2)}°`],
+    ["RPE 1 s", (t) => t.rpe["1s"] ? `${fmt(100 * t.rpe["1s"].trans_rmse_m, 1)} cm · ${fmt(t.rpe["1s"].rot_rmse_deg, 2)}°` : "–"],
+    ["RPE 10 s", (t) => t.rpe["10s"] ? `${fmt(100 * t.rpe["10s"].trans_rmse_m, 1)} cm · ${fmt(t.rpe["10s"].rot_rmse_deg, 2)}°` : "–"],
+    ["drift per 2 s: horizontal", (t) => `${fmt(100 * t.drift_2s.horizontal_m.mean, 1)} cm (p95 ${fmt(100 * t.drift_2s.horizontal_m.p95, 1)})`],
+    ["drift per 2 s: vertical", (t) => `${fmt(100 * t.drift_2s.vertical_m.mean, 1)} cm (p95 ${fmt(100 * t.drift_2s.vertical_m.p95, 1)})`],
+    ["drift per 2 s: heading", (t) => `${fmt(t.drift_2s.heading_deg.mean, 2)}° (p95 ${fmt(t.drift_2s.heading_deg.p95, 2)})`],
+    ["scored", (t) => `${t.associated} poses · ${fmt(100 * t.coverage, 1)} % of the ground truth · ${fmt(t.gt_length_m, 0)} m, ${fmt(t.duration_s, 0)} s`],
+  ];
+  const one = names.length === 1;
+  $("#liobench").innerHTML = rows.map(([k, f]) => `<tr><td>${k}</td><td>${names.map((n) =>
+    (one ? "" : `<span class="vw-hint">${n}</span> `) + (Tr[n].error ? `<span class="vw-hint">${Tr[n].error}</span>` : cell(Tr[n], f))).join("<br>")}</td></tr>`).join("");
+  const col = { "odometry": "#2563eb", "back end": "#9333ea" };
+  vw.plot($("#liob_err"), names.filter((n) => Tr[n].series).map((n) => ({ name: n, color: col[n] || "#111827", xs: Tr[n].series.t, ys: Tr[n].series.err_m })),
+    { xlabel: "s", ylabel: "m", ymin: 0 });
+  const D = Tr.odometry && Tr.odometry.drift_series;
+  if (D) vw.plot($("#liob_drift"), [{ name: "horizontal (m)", color: "#2563eb", xs: D.t, ys: D.horizontal_m },
+    { name: "vertical (m)", color: "#dc2626", xs: D.t, ys: D.vertical_m }], { xlabel: "s", ylabel: "m", ymin: 0 });
+  $("#liobenchproto").textContent = `How: ${B.protocol}. The ground truth (green in the 3D view) is drawn in the estimate's frame.`;
+}
+$("#liobenchgo").onclick = () => vw.api("/api/lio/gt", { gt: $("#liobenchgt").value }).then((r) => { lioState = r; renderLio(); vw.api("/api/lio/runs").then(renderRuns, () => {}); }, err);
 function renderLioRun(s) {
+  renderLioBench(s);
   const R = s.run, show = !!R;
   $("#liorefcard").style.display = show ? "" : "none";
   $("#liodiagcard").style.display = show ? "" : "none";
@@ -1063,21 +1135,31 @@ function renderLioRun(s) {
   const row = (a, b) => `<tr><td>${a}</td><td>${b}</td></tr>`, v3 = (a, k = 1, d = 2) => a.map((x) => fmt(k * x, d)).join(", ");
   const D = R.cursor_diag || R.last, deg = 180 / Math.PI;
   $("#liorefsub").textContent = R.cursor_diag ? `scan ${R.cursor_diag.seq} at ${fmt(R.cursor_diag.t, 2)} s` : (s.front === "run" ? "the last scan" : "live: the latest scan");
-  $("#lioflags").innerHTML = Object.keys(FLAG_INFO).map((k) => R.flags[k] ? `<span class="vw-pill ${k === "diverging" || k === "degenerate" ? "bad" : "warn"}" title="${FLAG_INFO[k]}">${k} ${R.flags[k]}</span>` : "").join("") ||
+  $("#lioflags").innerHTML = Object.keys(FLAG_INFO).map((k) => R.flags[k] ? `<span class="vw-pill ${k === "diverging" || k === "degenerate" || k === "lost" ? "bad" : "warn"}" title="${FLAG_INFO[k]}">${k} ${R.flags[k]}</span>` : "").join("") ||
     `<span class="vw-pill ok">no warnings in ${R.n} scans</span>`;
   const W = R.wheel_check, M = R.mean, S = R.summary;
+  const ours = String(R.info.front || "").startsWith("slam3d");  // slam3d estimates no accelerometer bias or gravity
+  const glim = String(R.info.front || "").startsWith("glim");  // GLIM reports points, state, biases and σ, not timing / matches / information
+  for (const id of ["liod_ms", "liod_res", "liod_info"]) {
+    const c = $("#" + id); c.style.display = glim ? "none" : "block";
+    if (c.previousElementSibling && c.previousElementSibling.classList.contains("vw-hint")) c.previousElementSibling.style.display = glim ? "none" : "";
+  }
+  $("#liodiagnote").style.display = glim ? "" : "none";
+  $("#liodiagnote").textContent = glim ? "GLIM does not report per-scan timing, plane matches, residuals or the information of its matches: shown are its points (in → after its preprocessing), its pose σ and its state." : "";
   $("#liorefstats").innerHTML = [
     row("scans", `${R.processed} processed${R.skipped ? `, ${R.skipped} skipped` : ""} · ${R.scans_recorded} recorded · map ${R.map_points.toLocaleString()} voxels (0.2 m)`),
-    row("mean", `${fmt(M.total_ms, 2)} ms per scan · ${fmt(M.effective, 0)} matches · residual ${fmt(M.res_mm, 1)} mm`),
-    D ? row("this scan", `${fmt(D.ms.total, 2)} ms (IMU ${fmt(D.ms.imu, 2)} · down ${fmt(D.ms.down, 2)} · update ${fmt(D.ms.update, 2)} · map ${fmt(D.ms.map, 2)}) · period ${fmt(1000 * D.period_s, 0)} ms`) : "",
-    D ? row("points", `${D.points_in} in → ${D.points_down} down → ${D.effective} matched · ikd-Tree ${D.map_points.toLocaleString()} · IMU ${D.imu_samples} (gap ${fmt(1000 * D.imu_gap_max, 1)} ms)`) : "",
-    D ? row("information", `translation ${v3(D.info_t, 1, 0)} · rotation ${v3(D.info_r, 1, 0)}`) : "",
+    glim ? "" : row("mean", `${fmt(M.total_ms, 2)} ms per scan · ${fmt(M.effective, 0)} matches · residual ${fmt(M.res_mm, 1)} mm`),
+    D && !glim ? row("this scan", `${fmt(D.ms.total, 2)} ms (${ours ? `filter + deskew ${fmt(D.ms.imu, 2)}` : `IMU ${fmt(D.ms.imu, 2)} · down ${fmt(D.ms.down, 2)}`} · ${ours ? "match" : "update"} ${fmt(D.ms.update, 2)} · map ${fmt(D.ms.map, 2)}) · period ${fmt(1000 * D.period_s, 0)} ms`) : "",
+    D ? row("points", glim ? `${D.points_in} in → ${D.points_down} after preprocessing · period ${fmt(1000 * D.period_s, 0)} ms` :
+      `${D.points_in} in → ${D.points_down} down → ${D.effective} matched${ours ? "" : ` · ikd-Tree ${D.map_points.toLocaleString()}`} · IMU ${D.imu_samples} (gap ${fmt(1000 * D.imu_gap_max, 1)} ms)`) : "",
+    D && !glim ? row("information", `translation ${v3(D.info_t, 1, 0)} · rotation ${v3(D.info_r, 1, 0)}`) : "",
     D ? row("position", `${v3(D.p)} m · σ ${v3(D.sigma_p, 100, 2)} cm`) : "",
     D ? row("attitude", `roll ${fmt(deg * D.rpy[0], 2)}° · pitch ${fmt(deg * D.rpy[1], 2)}° · yaw ${fmt(deg * D.rpy[2], 1)}° · σ ${v3(D.sigma_r, deg, 3)}°`) : "",
     D ? row("velocity", `${v3(D.v)} m/s`) : "",
-    D ? row("biases", `gyro ${v3(D.bg, 1, 4)} rad/s · acc ${v3(D.ba, 1, 3)} m/s² · |g| ${fmt(D.grav_norm, 3)}`) : "",
-    W ? row("vs wheel odometry", `path end gap ${fmt(W.gap_m, 3)} m · net ${fmt(W.front_end_m, 2)} m (lio_ref) vs ${fmt(W.wheel_m, 2)} m (wheels): a sanity check, not accuracy`) : "",
-    S ? row("lio_ref", `${S.scans_processed} scans · ${fmt(S.mean_ms, 2)} ms mean · dropped: odom ${S.odom_dropped}, scan ${S.scan_dropped}, diag ${S.diag_dropped}`) : "",
+    D ? row("biases", `gyro ${v3(D.bg, 1, 4)} rad/s${ours ? "" : ` · acc ${v3(D.ba, 1, 3)} m/s²`}${glim || ours ? "" : ` · |g| ${fmt(D.grav_norm, 3)}`}`) : "",
+    W ? row("vs wheel odometry", `path end gap ${fmt(W.gap_m, 3)} m · net ${fmt(W.front_end_m, 2)} m (${R.info.front_label || "lio_ref"}) vs ${fmt(W.wheel_m, 2)} m (wheels): a sanity check, not accuracy`) : "",
+    S ? row(R.info.front_label || R.info.front || "front end", `${S.scans_processed ?? "–"} scans${S.mean_ms != null ? ` · ${fmt(S.mean_ms, 2)} ms mean` : ""}${S.wall_s != null ? ` · ${fmt(S.wall_s, 1)} s wall` : ""} · dropped: odom ${S.odom_dropped}, scan ${S.scan_dropped}, diag ${S.diag_dropped}`) : "",
+    R.has_backend ? row("back end", `${ours ? `pose graph, ${S && S.keyframes != null ? `${S.keyframes} keyframes, ${S.loops} loops` : ""}` : "GLIM's global mapping"}: the optimised trajectory (purple in the 3D view)`) : "",
   ].join("");
   // the cursor
   const cur = $("#liocursor");
@@ -1093,8 +1175,9 @@ function renderLioRun(s) {
       { name: "map", color: "#16a34a", xs: T.t, ys: T.map_ms }, { name: "IMU + down", color: "#a16207", xs: T.t, ys: T.imu_ms },
       { name: "period", color: "#9ca3af", xs: T.t, ys: T.period_ms, dash: [4, 3] }];
     vw.plot($("#liod_ms"), ms.concat(vline(T.period_ms.concat(T.total_ms))), { xlabel: "s", ylabel: "ms", ylog: true, logmin: 0.05 });
-    vw.plot($("#liod_eff"), [{ name: "matched", color: "#2563eb", xs: T.t, ys: T.effective }, { name: "downsampled", color: "#9ca3af", xs: T.t, ys: T.points_down }]
-      .concat(vline(T.points_down.concat(T.effective))), { xlabel: "s", ymin: 0, hline: [{ y: 50, color: "#dc2626", label: "few" }] });
+    vw.plot($("#liod_eff"), (glim ? [{ name: "after preprocessing", color: "#2563eb", xs: T.t, ys: T.points_down }] :
+      [{ name: "matched", color: "#2563eb", xs: T.t, ys: T.effective }, { name: "downsampled", color: "#9ca3af", xs: T.t, ys: T.points_down }])
+      .concat(vline(T.points_down.concat(T.effective))), { xlabel: "s", ymin: 0, hline: glim ? [] : [{ y: 50, color: "#dc2626", label: "few" }] });
     vw.plot($("#liod_res"), [{ name: "residual", color: "#7c3aed", xs: T.t, ys: T.res_mm }].concat(vline(T.res_mm)), { xlabel: "s", ylabel: "mm", ymin: 0 });
     vw.plot($("#liod_info"), [{ name: "translation", color: "#2563eb", xs: T.t, ys: T.info_t_ratio }, { name: "rotation", color: "#16a34a", xs: T.t, ys: T.info_r_ratio }]
       .concat(vline([0, 1])), { xlabel: "s", ymin: 0, ymax: 1, hline: [{ y: 0.02, color: "#dc2626", label: "degenerate" }] });
@@ -1107,4 +1190,288 @@ function renderLioRun(s) {
     : `<tbody><tr><td class="vw-hint">none</td></tr></tbody>`;
 }
 vw.onTab((name) => { if (name === "lio") { loadLio(); if (vw.seg($("#view3d")) !== "lio") setView3d("lio"); refreshLio(); } });
+
+// ---- Visual tab: a stereo camera recording through a visual SLAM (vslam_view.py) -----------------------------------------
+let VS = null, vsState = null, vsPoll = null, vsImg = null, vsDrag = false;
+const VS_LAYERS = { camera: "camera", scan: "points seen now", accumulated: "map", path: "trajectory (live)", error: "error colours", backend: "corrected path", gt: "ground truth", axes: "body axes" };
+async function loadVs() {
+  try { VS = await vw.api("/api/vslam/sources"); } catch (e) { $("#vsabout").textContent = e.message || e; return; }
+  const sel = $("#vssrc"), cur = sel.value, f = $("#vsfront"), cf = f.value;
+  sel.innerHTML = VS.recordings.map((r) => `<option value="${r.path}" ${r.error ? "disabled" : ""}>${r.name}${r.error ? " (not usable)" : ` · ${fmt(r.duration, 0)} s`}</option>`).join("") || `<option value="">no .cam recording in ${VS.data_dir}</option>`;
+  if (cur && [...sel.options].some((o) => o.value === cur)) sel.value = cur;
+  f.innerHTML = Object.entries(VS.front_ends).map(([k, e]) => `<option value="${k}" ${e.available ? "" : "disabled"} title="${e.available ? "" : `needs ${e.needs}`}">${e.label}${e.available ? "" : " (not built)"}</option>`).join("");
+  f.value = cf && VS.front_ends[cf] ? cf : "stereo_vo_gyro";
+  $("#vsdata").textContent = VS.data_dir;
+  vsAbout(); vsRuns(VS.runs);
+}
+function vsAbout() {
+  const r = VS && VS.recordings.find((x) => x.path === $("#vssrc").value);
+  $("#vsabout").textContent = !r ? "" : r.error ? r.error : `${r.images} stereo images at ${r.hz} Hz · ${r.imu} IMU samples · ${(r.size / 1e6).toFixed(0)} MB · ground truth ${r.gt || "none"}` +
+    ((r.fix_deg || []).some((x) => Math.abs(x) > 0.05) ? ` · stereo rotation corrected by ${r.fix_deg.join(", ")}°` : "");
+}
+$("#vssrc").onchange = vsAbout;
+$("#vsrefresh").onclick = loadVs;
+const vsGot = (r) => { vsState = r; renderVs(); };
+$("#vsplay").onclick = async () => {
+  try { vsGot(await vw.api("/api/vslam/play", { source: $("#vssrc").value, speed: Number($("#vsspeed").value), front: $("#vsfront").value })); vsStart(); } catch (e) { err(e); }
+};
+$("#vspause").onclick = () => vw.api("/api/vslam/ctl", { cmd: vsState && vsState.paused ? "resume" : "pause" }).then(vsGot, err);
+$("#vsstop").onclick = () => { $("#vsprog").textContent = "stopping: the front end finishes its map…"; vw.api("/api/vslam/ctl", { cmd: "stop" }).then(vsGot, err); };
+$("#vsspeed").onchange = () => { if (vsState && vsState.running) vw.api("/api/vslam/ctl", { cmd: "speed", value: Number($("#vsspeed").value) }).catch(err); };
+$("#vsframe").onclick = () => vw.api("/api/loc/frame", {}).catch(err);
+const vsDisp = (b) => vw.api("/api/vslam/display", b).then(vsGot, err);
+$("#vsps").onchange = (e) => vsDisp({ point_size: Number(e.target.value) });
+$("#vserrmax").onchange = (e) => vsDisp({ err_max: Number(e.target.value) });
+$("#vscursor").oninput = () => { vsDrag = true; vw.api("/api/vslam/cursor", { i: Number($("#vscursor").value) }).then((r) => { vsDrag = false; vsGot(r); }, err); };
+$("#vscur_off").onclick = () => vw.api("/api/vslam/cursor", { i: -1 }).then(vsGot, err);
+function vsStart() { if (!vsPoll) vsPoll = setInterval(vsRefresh, 250); }
+let vsBusy = false;
+async function vsRefresh() {
+  if (vsBusy) return;
+  vsBusy = true;
+  try { vsGot(await vw.api("/api/vslam/state")); } catch { return; } finally { vsBusy = false; }
+  if (vsState.running && !vsPoll) vsStart();
+  if (vsPoll && (vsState.ended || !vsState.source) && (!vsState.run || vsState.run.bench || !vsState.run.info.gt || vsState.run.summary)) {
+    clearInterval(vsPoll); vsPoll = null;
+    setTimeout(() => vw.api("/api/vslam/state").then(vsGot, () => {}), 1500);  // the score comes a moment after the end
+    setTimeout(() => vw.api("/api/vslam/runs").then(vsRuns, () => {}), 1800);
+  }
+}
+function vsRuns(runs) {
+  $("#vsruns").innerHTML = "<thead><tr><th>run</th><th>live (m)</th><th>corrected (m)</th><th>lost</th><th></th></tr></thead><tbody>" + runs.map((r) => {
+    const a = r.ate || {}, n = r.flags && r.flags.lost, F = VS && VS.front_ends[r.front];
+    return `<tr><td>${r.source}<br><span class="vw-hint">${F ? F.label : r.front} · ${r.id.slice(4, 6)}-${r.id.slice(6, 8)} ${r.id.slice(9, 11)}:${r.id.slice(11, 13)}${r.stopped ? " · stopped" : ""}${r.finished ? "" : " · unfinished"}</span></td>` +
+      `<td>${a.odometry != null ? fmt(a.odometry, 2) : "–"}</td><td>${a["back end"] != null ? fmt(a["back end"], 2) : "–"}</td><td>${n && r.scans ? `${fmt(100 * n / r.scans, 1)} %` : "0"}</td>` +
+      `<td><button class="vw-btn small ghost" data-run="${r.id}">show</button></td></tr>`;
+  }).join("") + "</tbody>";
+  for (const b of $("#vsruns").querySelectorAll("button[data-run]")) b.onclick = () => vw.api("/api/vslam/run", { id: b.dataset.run }).then(vsGot, err);
+}
+function vsDrawImage(I) {
+  $("#vsimgcard").style.display = I ? "" : "none";
+  if (!I) return;
+  const key = `${I.t}/${I.cam}`;
+  const paint = (img) => {
+    const cv = $("#vsimg"), g = cv.getContext("2d");
+    if (cv.width !== img.naturalWidth) { cv.width = img.naturalWidth; cv.height = img.naturalHeight; }
+    g.drawImage(img, 0, 0);
+    for (const [u, v, a] of I.tracks) {  // new points blue, long followed ones green
+      const k = Math.min(1, a / 30);
+      g.strokeStyle = `rgb(${Math.round(59 * (1 - k) + 74 * k)}, ${Math.round(130 * (1 - k) + 222 * k)}, ${Math.round(246 * (1 - k) + 128 * k)})`;
+      g.lineWidth = 2; g.beginPath(); g.arc(u, v, 4, 0, 7); g.stroke();
+    }
+    if (!I.ok) { g.strokeStyle = "#dc2626"; g.lineWidth = 10; g.strokeRect(5, 5, cv.width - 10, cv.height - 10); g.fillStyle = "#dc2626"; g.font = "bold 28px sans-serif"; g.fillText("lost", 20, 44); }
+  };
+  if (vsImg && vsImg.key === key) { if (vsImg.complete && vsImg.naturalWidth) paint(vsImg); return; }
+  if (vsImg && !vsImg.complete && vsState.running) return;  // the last one is still on its way
+  const im = new Image();
+  im.key = key; vsImg = im;
+  im.onload = () => paint(im);
+  im.src = `/api/vslam/image?t=${I.t}&cam=${I.cam}`;
+}
+function renderVs() {
+  const s = vsState;
+  if (!s) return;
+  const d = s.display, R = s.run, G = s.gt_live, row = (a, b) => `<tr><td>${a}</td><td>${b}</td></tr>`;
+  if (document.activeElement !== $("#vsps")) $("#vsps").value = d.point_size;
+  if (document.activeElement !== $("#vserrmax")) $("#vserrmax").value = d.err_max;
+  $("#vslayers").innerHTML = Object.entries(VS_LAYERS).map(([k, l]) => `<label class="vw-switch" style="margin-right: 10px"><input type="checkbox" data-l="${k}" ${d.layers[k] ? "checked" : ""}> ${l}</label>`).join("");
+  for (const i of $("#vslayers").querySelectorAll("input[data-l]")) i.onchange = () => vsDisp({ layers: { [i.dataset.l]: i.checked } });
+  $("#vspause").innerHTML = s.paused ? "&#9654; Resume" : "&#10074;&#10074; Pause";
+  $("#vsbar").style.width = `${Math.round(100 * (s.progress || 0))}%`;
+  const S = R && R.summary, dead = S && (S.crashed || S.error);
+  $("#vsprog").innerHTML = !R ? "–" : s.front === "run" ? `run ${R.id} (from its folder)` :
+    `${dead ? "<b style='color: #dc2626'>crashed</b>" : s.ended ? "ended" : s.paused ? "paused" : "playing"} · ${s.source.name} · ${R.info.front_label} · ${fmt(s.data_s, 1)} / ${fmt(s.duration, 1)} s${s.speed_achieved && !s.ended ? ` · ${fmt(s.speed_achieved, 2)}× real time` : ""}`;
+  vsDrawImage(s.image);
+  if (!R) { for (const c of ["vsdiagcard", "vsbenchcard"]) $("#" + c).style.display = "none"; $("#vsstats").innerHTML = row("–", "choose a recording and press Play, or show a finished run"); return; }
+  const cur = R.cursor_diag || R.last, ce = $("#vscursor");
+  if (cur) $("#vsimgsub").textContent = `camera ${s.image ? s.image.cam : "–"} · image ${cur.seq} · ${cur.tracked} points`;
+  $("#vsimgnote").textContent = s.front.startsWith("orb") || (R.info.front || "").startsWith("orb") ? "Points matched to the map. Blue: seen by few keyframes, green: by many." : "Corners followed since the last keyframe. Blue: new, green: followed for a second.";
+  ce.max = Math.max(0, R.n - 1);
+  if (!vsDrag) ce.value = R.cursor == null ? -1 : R.cursor;
+  $("#vscur_t").textContent = R.cursor_diag ? `#${R.cursor} · ${fmt(R.cursor_diag.t, 2)} s` : "latest";
+  const emax = d.err_max, ecol = (e) => e < emax / 2 ? "#16a34a" : e < emax ? "#ca8a04" : "#dc2626";
+  $("#vslivesub").textContent = R.info.front_label || "";
+  $("#vsstats").innerHTML = [
+    dead ? row("front end", `<b style="color: #dc2626">${S.crashed || S.error}</b>: see front_end.log in the run folder; what came before is kept`) : "",
+    G ? row("ground truth", `${G.name} · ${G.alignment === "best fit" ? "best fit over the path so far" : "anchored at the first pose"}` + (G.err_now != null ? `<br>error now <b style="color: ${ecol(G.err_now)}">${fmt(G.err_now, 2)} m</b> · ATE so far <b>${fmt(G.ate_so_far, 2)} m</b> · max ${fmt(G.err_max_so_far, 2)} m` : "")) : row("ground truth", "none"),
+    row("tracking", `${R.n - R.lost} of ${R.n} images · lost ${fmt(100 * R.lost / Math.max(1, R.n), 1)} %` + (R.lost_spans.length ? `<br><span class="vw-hint">longest: ${R.lost_spans.map(([a, b]) => `${fmt(b, 2)} s at ${fmt(a, 1)} s`).join(", ")}</span>` : "")),
+    row("points followed", `${R.mean.tracked != null ? fmt(R.mean.tracked, 0) : "–"} on average`),
+    row("time per image", `${R.mean.ms != null ? fmt(R.mean.ms, 1) : "–"} ms`),
+    row("path", `${fmt(R.path_m, 1)} m · ${R.map_points.toLocaleString()} map points shown`),
+    S && S.final_covers != null ? row("corrected path", `covers ${fmt(100 * S.final_covers, 0)} % of the images${S.final_covers < 0.9 ? " <b style='color: #dc2626'>(its error is not that of the whole path)</b>" : ""}`) : "",
+    row("run folder", `<span class="vw-hint">${R.dir}</span>`)].join("");
+  const T = s.diag_series;
+  $("#vsdiagcard").style.display = T ? "" : "none";
+  if (T && T.t.length > 2) {
+    const top = Math.max(...T.tracked, 1), v = R.cursor_diag ? [{ name: "cursor", color: "#ec4899", xs: [R.cursor_diag.t, R.cursor_diag.t], ys: [0, top] }] : [];
+    vw.plot($("#vsd_n"), [{ name: "points", color: "#2563eb", xs: T.t, ys: T.tracked }, { name: "lost", color: "#dc2626", xs: T.t, ys: T.lost.map((x) => x ? top : null), width: 3 }].concat(v), { xlabel: "s", ymin: 0 });
+    vw.plot($("#vsd_ms"), [{ name: "ms", color: "#7c3aed", xs: T.t, ys: T.ms }], { xlabel: "s", ylabel: "ms", ymin: 0, hline: [{ y: 33.3, color: "#9ca3af", label: "33 ms" }] });
+  }
+  const B = R.bench, Tr = B && B.trajectories, names = Tr ? Object.keys(Tr).filter((n) => !Tr[n].error) : [], lab = { odometry: "live", "back end": "corrected" }, col = { odometry: "#2563eb", "back end": "#9333ea" };
+  $("#vsbenchcard").style.display = s.ended ? "" : "none";
+  $("#vsbenchsub").textContent = B ? B.gt_name || "" : "";
+  if (!names.length) { $("#vsbench").innerHTML = `<tbody><tr><td class="vw-hint">${B && B.error ? B.error : R.info.gt ? "too short to score, or still being scored" : "no ground truth"}</td></tr></tbody>`; return; }
+  const cell = (f) => names.map((n) => `<span class="vw-hint">${lab[n]}</span> ${f(Tr[n])}`).join("<br>");
+  $("#vsbench").innerHTML = row("ATE RMSE", cell((t) => `<b>${fmt(t.ate.rmse_m, 3)} m</b> · max ${fmt(t.ate.max_m, 2)}`)) + row("drift per 2 s", cell((t) => `${fmt(100 * t.drift_2s.horizontal_m.mean, 1)} cm level · ${fmt(100 * t.drift_2s.vertical_m.mean, 1)} cm up · ${fmt(t.drift_2s.heading_deg.mean, 2)}°`)) +
+    row("scored", cell((t) => `${fmt(100 * t.coverage, 0)} % of the ground truth · ${fmt(t.gt_length_m, 0)} m`));
+  vw.plot($("#vsb_err"), names.filter((n) => Tr[n].series).map((n) => ({ name: lab[n], color: col[n], xs: Tr[n].series.t, ys: Tr[n].series.err_m })), { xlabel: "s", ylabel: "m", ymin: 0 });
+  $("#vsbenchproto").textContent = `How: ${B.protocol}.`;
+}
+vw.onTab((name) => { if (name === "vslam") { loadVs(); if (vw.seg($("#view3d")) !== "vslam") setView3d("vslam"); vsRefresh(); } });
+
+// ---- Events tab: the diagnosis tools as an application (slam-dev lio/tools/events.py) ------------------------------------
+let EV = null, evSel = null, evPoll = null, evLivePoll = null;
+const EV_SRC = { imu: "IMU", lidar: "lidar", odom: "odometry", estimate: "estimate", truth: "vs ground truth" };
+const EV_COL = { bad: "#dc2626", warn: "#d97706", info: "#2563eb" };
+const evFilter = { sources: new Set(Object.keys(EV_SRC)), severity: new Set(["bad", "warn", "info"]) };
+async function loadEvents() {
+  if (!LIOSRC) { try { LIOSRC = await vw.api("/api/lio/sources"); } catch (e) { $("#evsub").textContent = e.message || e; return; } }
+  const sel = $("#evsrc"), cur = sel.value || (LIOSRC.recordings.find((r) => r.path === $("#liosrc").value) || {}).path;
+  sel.innerHTML = LIOSRC.recordings.filter((r) => !r.error).map((r) => `<option value="${r.path}">${r.name} · ${fmt(r.duration, 0)} s${r.gt ? " · ground truth" : ""}</option>`).join("");
+  if (cur && [...sel.options].some((o) => o.value === cur)) sel.value = cur;
+  evRuns();
+  for (const [k, fe] of Object.entries(LIOSRC.front_ends)) { const o = $("#evfront").querySelector(`option[value="${k}"]`); if (o) o.disabled = !fe.available; }
+  evConfigs();
+}
+function evRuns() {
+  const src = (LIOSRC.recordings.find((r) => r.path === $("#evsrc").value) || {}).name, cur = $("#evrun").value;
+  const runs = (LIOSRC.runs || []).filter((r) => r.source === src);
+  $("#evrun").innerHTML = `<option value="">none: the data alone</option>` + runs.map((r) => `<option value="${r.id}">${r.id} · ${r.front} · ${r.config || ""}${r.ate && r.ate.odometry != null ? ` · ATE ${fmt(r.ate.odometry, 3)} m` : ""}</option>`).join("");
+  if (cur && [...$("#evrun").options].some((o) => o.value === cur)) $("#evrun").value = cur;
+}
+function evConfigs() {
+  const fe = LIOSRC && LIOSRC.front_ends[$("#evfront").value], cfg = $("#evcfg"), cc = cfg.value;
+  cfg.style.display = fe ? "" : "none";
+  if (!fe) return;
+  cfg.innerHTML = fe.configs.map((c) => `<option>${c}</option>`).join("");
+  cfg.value = cc && fe.configs.includes(cc) ? cc : fe.default;
+}
+$("#evsrc").onchange = evRuns;
+$("#evfront").onchange = evConfigs;
+async function evDetect(quiet) {
+  if (!quiet) $("#evjob").textContent = "detecting…";
+  try {
+    EV = await vw.api("/api/lio/events", { source: $("#evsrc").value, run: $("#evrun").value, geometry: $("#evgeom").checked });
+  } catch (e) { $("#evjob").textContent = ""; err(e); return; }
+  const G = EV.geometry, job = G.job;
+  $("#evjob").textContent = G.cached ? "" : job && job.status === "running" ? "scene geometry: computing (about a minute)…" : job && job.status === "failed" ? `scene geometry failed: ${job.error}` : "";
+  if (!G.cached && job && job.status === "running" && !evPoll) evPoll = setInterval(async () => {
+    const r = await vw.api("/api/lio/events", { source: $("#evsrc").value, run: $("#evrun").value, geometry: true }).catch(() => null);
+    if (r && (r.geometry.cached || (r.geometry.job || {}).status !== "running")) { clearInterval(evPoll); evPoll = null; EV = r; evRender(); $("#evjob").textContent = r.geometry.cached ? "scene geometry added" : ""; }
+  }, 4000);
+  evSel = null;
+  evRender();
+}
+$("#evdetect").onclick = () => evDetect(false);
+function evVisible() { return EV ? EV.events.filter((e) => evFilter.sources.has(e.source) && evFilter.severity.has(e.severity)) : []; }
+function evRender() {
+  if (!EV) return;
+  $("#nevents").textContent = EV.events.length;
+  $("#evsub").textContent = `${EV.source_name}${EV.run_id ? " · run " + EV.run_id : ""}${EV.gt_name ? " · " + EV.gt_name : ""}`;
+  const kinds = Object.entries(EV.counts).sort((a, b) => b[1] - a[1]);
+  const sevOf = (k) => (EV.events.find((e) => e.kind === k) || {}).severity || "info";
+  $("#evcounts").innerHTML = kinds.map(([k, n]) => `<span class="vw-pill ${sevOf(k) === "bad" ? "bad" : sevOf(k) === "warn" ? "warn" : ""}">${k.replace(/_/g, " ")} ${n}</span>`).join("") || `<span class="vw-pill ok">no events</span>`;
+  $("#evfilter").innerHTML = Object.entries(EV_SRC).map(([k, l]) => `<label class="vw-switch"><input type="checkbox" data-src="${k}" ${evFilter.sources.has(k) ? "checked" : ""}> ${l}</label>`).join("") +
+    " · " + ["bad", "warn", "info"].map((k) => `<label class="vw-switch"><input type="checkbox" data-sev="${k}" ${evFilter.severity.has(k) ? "checked" : ""}> <span style="color: ${EV_COL[k]}">${k}</span></label>`).join("");
+  for (const i of $("#evfilter").querySelectorAll("input[data-src]")) i.onchange = () => { i.checked ? evFilter.sources.add(i.dataset.src) : evFilter.sources.delete(i.dataset.src); evRender(); };
+  for (const i of $("#evfilter").querySelectorAll("input[data-sev]")) i.onchange = () => { i.checked ? evFilter.severity.add(i.dataset.sev) : evFilter.severity.delete(i.dataset.sev); evRender(); };
+  const V = evVisible();
+  $("#evn").textContent = `${V.length} of ${EV.events.length} over ${fmt(EV.duration_s, 0)} s`;
+  const hasRun = !!EV.run_id;
+  // one row per event, left-aligned (the panel is narrow): time and source, the event and its description; the buttons
+  $("#evtable").innerHTML = "<tbody>" + V.map((e) =>
+    `<tr data-id="${e.id}" class="${evSel === e.id ? "sel" : ""}"><td style="text-align: left; white-space: normal">` +
+    `<b>${fmt(e.t_rel, 2)}${e.t_end_rel - e.t_rel > 0.05 ? `–${fmt(e.t_end_rel, 2)}` : ""} s</b> ` +
+    `<span class="vw-pill ${e.severity === "bad" ? "bad" : e.severity === "warn" ? "warn" : ""}">${EV_SRC[e.source] || e.source}</span> ` +
+    `${e.kind.replace(/_/g, " ")}<br><span class="vw-hint">${e.text}${e.count > 1 ? ` · ${e.count} detections` : ""}</span></td>` +
+    `<td style="text-align: right; white-space: nowrap; width: 1%">${hasRun ? `<button class="vw-btn small" data-go="${e.id}" title="show the run at this event: its scan, pose and diagnostics">Go to</button><br>` : ""}` +
+    `<button class="vw-btn small primary" data-replay="${e.id}" title="replay the recording from shortly before this event, with the front end chosen above" style="margin-top: 2px">Replay</button></td></tr>`).join("") +
+    (V.length ? "" : `<tr><td colspan="2" class="vw-hint">none with these filters</td></tr>`) + "</tbody>";
+  for (const b of $("#evtable").querySelectorAll("button[data-go]")) b.onclick = () => evGo(EV.events[Number(b.dataset.go)]);
+  for (const b of $("#evtable").querySelectorAll("button[data-replay]")) b.onclick = () => evReplay(EV.events[Number(b.dataset.replay)]);
+  for (const r of $("#evtable").querySelectorAll("tr[data-id]")) r.onclick = (ev) => { if (ev.target.tagName !== "BUTTON") { evSel = Number(r.dataset.id); evRender(); } };
+  evTimeline();
+}
+function evTimeline() {
+  const c = $("#evtl"), dpr = window.devicePixelRatio || 1, W = c.clientWidth, H = c.clientHeight;
+  c.width = W * dpr; c.height = H * dpr;
+  const g = c.getContext("2d"); g.scale(dpr, dpr); g.clearRect(0, 0, W, H);
+  if (!EV) return;
+  const lanes = Object.keys(EV_SRC).filter((k) => EV.events.some((e) => e.source === k) && evFilter.sources.has(k));
+  const L = 90, R = W - 8, top = 6, bottom = H - 18, lh = lanes.length ? (bottom - top) / lanes.length : 0, D = Math.max(EV.duration_s, 1e-3);
+  const X = (t) => L + (R - L) * Math.min(Math.max(t / D, 0), 1);
+  g.font = "11px sans-serif"; g.textBaseline = "middle";
+  lanes.forEach((k, i) => {
+    const y = top + i * lh;
+    g.fillStyle = i % 2 ? "#f9fafb" : "#f3f4f6"; g.fillRect(L, y, R - L, lh);
+    g.fillStyle = "#374151"; g.fillText(EV_SRC[k], 4, y + lh / 2);
+    for (const e of EV.events) {
+      if (e.source !== k || !evFilter.severity.has(e.severity)) continue;
+      const x0 = X(e.t_rel), x1 = Math.max(X(e.t_end_rel), x0 + 2);
+      g.fillStyle = EV_COL[e.severity]; g.globalAlpha = evSel == null || evSel === e.id ? 0.85 : 0.35;
+      g.fillRect(x0, y + 3, x1 - x0, lh - 6);
+      if (evSel === e.id) { g.globalAlpha = 1; g.strokeStyle = "#111827"; g.lineWidth = 2; g.strokeRect(x0 - 1, y + 2, x1 - x0 + 2, lh - 4); }
+    }
+    g.globalAlpha = 1;
+  });
+  g.fillStyle = "#6b7280"; g.textBaseline = "top";
+  for (let t = 0; t <= D; t += D > 200 ? 50 : D > 60 ? 20 : 10) { g.fillText(`${t}`, X(t) - 6, bottom + 3); g.fillRect(X(t), bottom, 1, 3); }
+  // where a replay of this recording is
+  const s = lioState;
+  if (s && s.source && s.source.path === $("#evsrc").value && s.data_s != null && !s.run?.info?.ended) {
+    const now = (s.source.start_s || 0) + s.data_s;
+    g.strokeStyle = "#ec4899"; g.lineWidth = 2; g.beginPath(); g.moveTo(X(now), top); g.lineTo(X(now), bottom); g.stroke();
+  }
+  c.onclick = (ev) => {
+    const rect = c.getBoundingClientRect(), x = ev.clientX - rect.left, y = ev.clientY - rect.top;
+    const lane = lanes[Math.floor((y - top) / lh)];
+    if (!lane) return;
+    const t = (x - L) / (R - L) * D;
+    let best = null, bd = 1e9;
+    for (const e of evVisible()) {
+      if (e.source !== lane) continue;
+      const d = t < e.t_rel ? e.t_rel - t : t > e.t_end_rel ? t - e.t_end_rel : 0;
+      if (d < bd) { bd = d; best = e; }
+    }
+    if (best && bd < D * 0.03) {
+      evSel = best.id; evRender();
+      const row = $("#evtable").querySelector(`tr[data-id="${best.id}"]`); if (row) row.scrollIntoView({ block: "nearest" });
+    }
+  };
+}
+async function evGo(e) {
+  evSel = e.id;
+  try {
+    if (!lioState || !lioState.run || lioState.run.id !== EV.run_id || lioState.front !== "run") lioState = await vw.api("/api/lio/run", { id: EV.run_id });
+    lioState = await vw.api("/api/lio/cursor_at", { t: e.t_peak });
+    if (vw.seg($("#view3d")) !== "lio") setView3d("lio");
+    renderLio();
+    const D = lioState.run && lioState.run.cursor_diag;
+    $("#evlive").innerHTML = `Shown: run ${EV.run_id} at scan ${D ? D.seq : "?"} (${fmt(e.t_rel, 2)} s): the LIO tab's Front end and Diagnostics cards show this scan.`;
+  } catch (x) { err(x); }
+  evRender();
+}
+async function evReplay(e) {
+  evSel = e.id;
+  const start = Math.max(0, e.t_rel - Number($("#evpre").value || 0));
+  try {
+    lioState = await vw.api("/api/lio/play", { source: $("#evsrc").value, speed: Number($("#evspeed").value), front: $("#evfront").value,
+      config: $("#evcfg").value, gt: "auto", start });
+  } catch (x) { err(x); return; }
+  if (vw.seg($("#view3d")) !== "lio") setView3d("lio");
+  lioCursorSet = false; renderLio(); lioStartPoll();
+  if (!evLivePoll) evLivePoll = setInterval(evLive, 500);
+  evRender();
+}
+function evLive() {
+  const s = lioState;
+  if (!s || !s.source) return;
+  const now = (s.source.start_s || 0) + (s.data_s || 0), G = s.gt_live;
+  $("#evlive").innerHTML = `${s.running ? "replaying" : "ended"} from ${fmt(s.source.start_s || 0, 1)} s · now ${fmt(now, 1)} s` +
+    (s.run ? ` · ${s.run.info.front_label || s.run.info.front}` : "") + (G && G.err_now != null ? ` · error now <b>${fmt(G.err_now, 3)} m</b> (ATE so far ${fmt(G.ate_so_far, 3)} m)` : "");
+  evTimeline();
+  if (!s.running && evLivePoll) { clearInterval(evLivePoll); evLivePoll = null; }
+}
+$("#evstop").onclick = () => vw.api("/api/lio/ctl", { cmd: "stop" }).then((r) => { lioState = r; evLive(); }, err);
+vw.onTab((name) => { if (name === "events") { loadEvents(); if (vw.seg($("#view3d")) !== "lio") setView3d("lio"); requestAnimationFrame(evTimeline); } });
 loadLoc();  // the lists; the 3D view changes only when the Loc tab is open

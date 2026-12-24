@@ -1,3 +1,8 @@
 /* the SLAM panel: the library's components (shell.css) cover almost everything */
 #perfnow .vw-pill { font-size: 12px; }
 #runsel { font-size: 12px; }
+#tab-vslam .vw-kv { table-layout: fixed; width: 100%; }
+#tab-vslam .vw-kv td { white-space: normal; overflow-wrap: anywhere; }
+#tab-vslam .vw-kv td:first-child { width: 88px; }
+#vsruns { table-layout: fixed; width: 100%; }
+#vsruns th:first-child, #vsruns td:first-child { width: 46%; text-align: left; white-space: normal; }

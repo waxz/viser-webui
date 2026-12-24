@@ -30,11 +30,12 @@ import sys
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from cad_map import LABELS as CAD_LABELS, CadMap  # noqa: E402
 from lio_view import LioView  # noqa: E402
+from vslam_view import VslamView  # noqa: E402
 from localizer import Localizer  # noqa: E402
 from map_exporter import MapExporter, OriginEditor  # noqa: E402
 from gpu_jobs import GpuJobs  # noqa: E402
 from loop_editor import Editor  # noqa: E402
-from viser_webui import ApiError, File, PerfMonitor, Views, WebUI  # noqa: E402
+from viser_webui import ApiError, Data, File, PerfMonitor, Views, WebUI  # noqa: E402
 
 HERE = Path(__file__).resolve().parent
 HELD_TIMEOUT_SCANS = 400  # a held (big) loop candidate not confirmed within this many scans is drawn as expired
@@ -787,7 +788,15 @@ def main():
     ap.add_argument("--lio-data", default="/mnt/disk-1/datasets/lio",
                     help="the LIO tab's recordings (*.lid) and bags (ROS 1 / ROS 2, .mcap)")
     ap.add_argument("--lio-ref", default=str(Path.home() / "dev/lio_ref"),
-                    help="lio_ref (FAST-LIO2 on fastmq): its build/bin/fast_lio_fastmq and config/*.yaml, the LIO tab's front end")
+                    help="lio_ref (FAST-LIO2 on fastmq): its build/bin/fast_lio_fastmq and config/*.yaml, a LIO tab front end")
+    ap.add_argument("--glim-ref", default=str(Path.home() / "dev/glim_ref"),
+                    help="glim_ref (GLIM on fastmq): its build/bin/glim_fastmq and config/<dir>/, the LIO tab's GLIM front ends")
+    ap.add_argument("--cam-data", default=str(Path.home() / "datasets/newer_college_cam"),
+                    help="the Visual tab's recordings (NAME.cam with NAME.json: slam-dev vslam/README.md); its runs go to runs/ there")
+    ap.add_argument("--orbslam3", default=str(Path.home() / "dev/orbslam3_ref"),
+                    help="orbslam3-dev: its build/run_cam and config/, a Visual tab front end")
+    ap.add_argument("--vslam-python", default=str(Path.home() / ".venv-vslam/bin/python"),
+                    help="a Python with OpenCV, scipy and pyyaml (the Visual tab's stereo odometry)")
     ap.add_argument("--lio-python", default=str(Path.home() / ".venv-slam/bin/python"),
                     help="a Python with rosbags and fastmq (the LIO tab's bag conversion and live bag player)")
     ap.add_argument("--loc-python", default=str(Path.home() / ".venv-slam/bin/python"),
@@ -809,8 +818,9 @@ def main():
         return next((d.get("gt") for d in mod.datasets(runs.extra) if d.get("name") == name), None)
     feed.gt_lookup = gt_of_run
     loc = None  # the Loc tab's localizer (below): its map frames the view while a localization run is shown
-    lio = None  # the LIO tab (below): its scan frames the view in the LIO mode
+    lio = vslam = None  # the LIO and Visual tabs (below): what they show frames the view in their modes
     views = Views(ui, bounds=lambda: (lio.bounds() if lio and loc and loc.view == "lio" else None)
+                  or (vslam.bounds() if vslam and loc and loc.view == "vslam" else None)
                   or (loc.bounds() if loc else None) or feed.bounds())
 
     def robot_view():
@@ -835,8 +845,10 @@ def main():
     locpose = OriginEditor(ui, path="/loc_init_pose", topic="loc-pose")
     loc = Localizer(ui, feed, runs, mod, a.loc_python, Path(a.slam_viewer).resolve().parent / "scripts/localize.py", locpose,
                     Path(a.maps))
-    lio = LioView(ui, loc, Path(a.slam_viewer).resolve().parent, a.lio_python, Path(a.lio_data), Path(a.lio_ref))
-    loc.view_hooks = [lambda mode: lio.draw()]
+    lio = LioView(ui, loc, Path(a.slam_viewer).resolve().parent, a.lio_python, Path(a.lio_data), Path(a.lio_ref),
+                  Path(a.glim_ref))
+    vslam = VslamView(ui, loc, Path(a.slam_viewer).resolve().parent, Path(a.cam_data), Path(a.orbslam3), a.vslam_python)
+    loc.view_hooks = [lambda mode: lio.draw(), lambda mode: vslam.draw()]
     gpu = GpuJobs(runs, mod, a.gpu_python,
                   Path(a.gpu_script) if a.gpu_script else Path(a.slam_viewer).resolve().parent / "scripts/bench/gpu_loop_search.py")
 
@@ -902,6 +914,9 @@ def main():
                 "records": list_records(None)}
 
     # ---- the simulator --------------------------------------------------------------------------------------------
+    def public(d):  # without the command builders of the front ends
+        return {**d, "front_ends": {k: {q: v for q, v in f.items() if q != "cmd"} for k, f in d["front_ends"].items()}}
+
     def wrap(fn):
         def f(arg):
             try:
@@ -1025,13 +1040,28 @@ def main():
     ui.get("/api/lio/sources")(wrap(lambda q: lio.sources()))
     ui.post("/api/lio/convert")(wrap(lambda b: lio.convert(str(b.get("bag", "")))))
     ui.post("/api/lio/play")(wrap(lambda b: lio.play(str(b.get("source", "")), float(b.get("speed", 1.0)),
-                                                     str(b.get("front", "none")), str(b.get("config", "")))))
+                                                     str(b.get("front", "none")), str(b.get("config", "")),
+                                                     str(b.get("gt", "auto")), float(b.get("start", 0.0)))))
+    ui.post("/api/lio/events")(wrap(lambda b: lio.events(str(b.get("source", "")), str(b.get("run", "") or ""),
+                                                         str(b.get("gt", "auto")), bool(b.get("geometry", True)))))
+    ui.post("/api/lio/cursor_at")(wrap(lambda b: lio.cursor_at(float(b.get("t", 0.0)))))
+    ui.post("/api/lio/gt")(wrap(lambda b: lio.set_gt(str(b.get("gt", "auto")))))
     ui.get("/api/lio/runs")(wrap(lambda q: lio.runs()))
     ui.post("/api/lio/run")(wrap(lambda b: lio.load_run(str(b.get("id", "")))))
     ui.post("/api/lio/cursor")(wrap(lambda b: lio.set_cursor(b.get("i"))))
     ui.post("/api/lio/ctl")(wrap(lambda b: lio.control(str(b.get("cmd", "")), float(b.get("value", 0.0)))))
     ui.get("/api/lio/state")(wrap(lambda q: lio.state()))
     ui.post("/api/lio/display")(wrap(lambda b: lio.set_display(b)))
+    # ---- the Visual tab: a stereo camera recording through a visual SLAM ----------------------------------------------
+    ui.get("/api/vslam/sources")(wrap(lambda q: public(vslam.sources())))
+    ui.post("/api/vslam/play")(wrap(lambda b: vslam.play(str(b.get("source", "")), float(b.get("speed", 1.0)), str(b.get("front", "")))))
+    ui.get("/api/vslam/runs")(wrap(lambda q: vslam.runs()))
+    ui.post("/api/vslam/run")(wrap(lambda b: vslam.load_run(str(b.get("id", "")))))
+    ui.post("/api/vslam/cursor")(wrap(lambda b: vslam.set_cursor(b.get("i"))))
+    ui.post("/api/vslam/ctl")(wrap(lambda b: vslam.control(str(b.get("cmd", "")), float(b.get("value", 0.0)))))
+    ui.get("/api/vslam/state")(wrap(lambda q: vslam.state()))
+    ui.post("/api/vslam/display")(wrap(lambda b: vslam.set_display(b)))
+    ui.get("/api/vslam/image")(wrap(lambda q: Data(vslam.image(float(q.get("t", 0)), int(q.get("cam", 0))), "image/jpeg")))
     ui.get("/api/loc/analysis")(wrap(lambda q: loc.analysis_public(str(q.get("job", "")))))
     ui.get("/api/loc/compare")(wrap(lambda q: loc.compare_table(str(q.get("job", "")))))
     ui.post("/api/loc/compare")(wrap(lambda b: loc.set_compare(list(b.get("jobs") or []))))

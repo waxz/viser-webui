@@ -74,6 +74,13 @@ class File:
         self.path, self.filename, self.ctype = Path(path), filename or Path(path).name, ctype
 
 
+class Data:
+    """Return from a handler to send bytes shown in the page (an image) instead of JSON."""
+
+    def __init__(self, data: bytes, ctype: str):
+        self.data, self.ctype = data, ctype
+
+
 class WebUI:
     """viser plus your side panel, on one port. See the module docstring."""
 
@@ -354,6 +361,8 @@ class _Handler(BaseHTTPRequestHandler):
 
             traceback.print_exc()
             return self._json({"error": f"internal error: {type(e).__name__}: {e}"}, 500)
+        if isinstance(out, Data):
+            return self._send(200, out.data, out.ctype)
         if isinstance(out, File):
             name = "".join(ch for ch in out.filename if ch.isalnum() or ch in "._-") or "download"
             return self._send(200, out.path.read_bytes(), out.ctype, {"Content-Disposition": f'attachment; filename="{name}"'})

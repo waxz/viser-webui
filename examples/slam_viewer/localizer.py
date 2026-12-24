@@ -423,10 +423,10 @@ class Localizer:
 
     def set_view(self, mode: str) -> dict:
         """The 3D view: "slam" shows the SLAM run (this layer and the start-pose handle removed), "loc" this layer (the
-        SLAM run hidden: it is in the SLAM frame, the map may be in another), "lio" the LIO tab's replay (lio_view.py;
+        SLAM run hidden: it is in the SLAM frame, the map may be in another), "lio" the LIO tab's replay, "vslam" the Visual tab's (lio_view.py, vslam_view.py;
         both hidden). view_hooks are called with the new mode (the LIO layer draws or clears itself)."""
-        if mode not in ("slam", "loc", "lio"):
-            raise ValueError("view: slam, loc or lio")
+        if mode not in ("slam", "loc", "lio", "vslam"):
+            raise ValueError("view: slam, loc, lio or vslam")
         self.view = mode
         self.feed.loc_hide_run = mode != "slam"
         self.feed._set_run_visible(mode == "slam")

@@ -1,7 +1,7 @@
 <div class="vw-topbar">
   <div class="vw-brand"><span class="vw-logo">◆</span> SLAM</div>
   <span id="status" class="vw-pill">–</span>
-  <span class="vw-seg" id="view3d" title="what the 3D view shows: the SLAM run (Run, Map, Loops, CAD, GPU tabs) or the localization (Loc tab: its map, trajectories, start pose); switches with the tab"><button data-v="slam" class="on">SLAM</button><button data-v="loc">Loc</button><button data-v="lio" title="the LIO tab's 3-D lidar replay">LIO</button></span>
+  <span class="vw-seg" id="view3d" title="what the 3D view shows: the SLAM run (Run, Map, Loops, CAD, GPU tabs) or the localization (Loc tab: its map, trajectories, start pose); switches with the tab"><button data-v="slam" class="on">SLAM</button><button data-v="loc">Loc</button><button data-v="lio" title="the LIO tab's 3-D lidar replay">LIO</button><button data-v="vslam" title="the Visual tab's camera replay">Visual</button></span>
   <span id="views"></span>
   <span id="perfbadge" title="cycle time / budget"></span>
 </div>
@@ -9,6 +9,8 @@
   <button data-tab="run" title="a source (a log, a simulation, a record) and what runs on it">Run</button>
   <button data-tab="loc" title="Localization: a log against an exported map (ours, GICP / ICP, AMCL); map, trajectory and error in the 3D view">Loc</button>
   <button data-tab="lio" title="LIO (3-D lidar + IMU): convert a bag, replay a recording over fastmq, see the scans, the wheel odometry and the IMU live">LIO</button>
+  <button data-tab="vslam" title="Visual SLAM (stereo camera, IMU): play a recording through a front end (ours, ORB-SLAM3), see the image with its tracked points, the map, the path and its error live">Visual</button>
+  <button data-tab="events" title="Events: sudden changes and warnings in a LIO recording and its runs (IMU, lidar, odometry, the estimate, against the ground truth); go to them, replay from them">Events <span class="vw-count" id="nevents">0</span></button>
   <button data-tab="sim" title="Simulator: environments, sensor and odometry; generate a simulated source">Sim</button>
   <button data-tab="perf" title="Performance: cycle time and its parts, real-time budget, latency, speed, back end, odometry">Perf</button>
   <button data-tab="loops" title="Loop closure: every loop event; the interactive editor (accept, reject, pair, manual loops)">Loops <span class="vw-count" id="nloops">0</span></button>
@@ -144,6 +146,38 @@
   <div class="vw-card"><h3>Localization runs <span class="vw-right vw-hint">kept with the map's run</span></h3>
     <div class="vw-scroll" style="max-height: 360px"><table class="vw-table" id="locjobs"><tbody></tbody></table></div></div>
 </section>
+<section class="vw-pane" id="tab-vslam">
+  <div class="vw-card"><h3>Camera recording <span class="vw-right vw-hint" id="vsdata"></span></h3>
+    <div class="vw-row"><select id="vssrc" style="flex: 1; min-width: 0"></select>
+      <button class="vw-btn small ghost" id="vsrefresh" title="read the folder again">&#8635;</button></div>
+    <div class="vw-hint" id="vsabout"></div>
+    <div class="vw-row">front end <select id="vsfront" style="flex: 1; min-width: 0" title="a front end plays the recording itself. Ours: the cookbook's stereo odometry (no map, no loops), its rotation predicted by the gyro or not. ORB-SLAM3: keyframe map, bundle adjustment, loops; with or without the IMU"></select></div>
+    <div class="vw-row">speed <select id="vsspeed"><option value="0.5">0.5&times;</option><option value="1" selected>1&times;</option><option value="2">2&times;</option><option value="0">max</option></select>
+      <button class="vw-btn primary" id="vsplay">&#9654; Play</button><button class="vw-btn" id="vspause">&#10074;&#10074; Pause</button>
+      <button class="vw-btn danger" id="vsstop">&#9632; Stop</button></div>
+    <div class="vw-bar"><div id="vsbar"></div></div>
+    <div class="vw-hint" id="vsprog" style="margin-top: 4px">–</div></div>
+  <div class="vw-card" id="vsimgcard" style="display: none"><h3>Image <span class="vw-right vw-hint" id="vsimgsub"></span></h3>
+    <canvas id="vsimg" width="720" height="540" style="width: 100%; display: block; background: #111827; border-radius: 4px"></canvas>
+    <div class="vw-row"><span class="vw-hint" id="vscur_t" style="min-width: 96px">latest</span><input id="vscursor" type="range" min="-1" max="0" step="1" value="-1" style="flex: 1">
+      <button class="vw-btn small ghost" id="vscur_off" title="follow the latest image">latest</button></div>
+    <div class="vw-hint" id="vsimgnote"></div></div>
+  <div class="vw-card"><h3>Live <span class="vw-right vw-hint" id="vslivesub"></span></h3><table class="vw-kv" id="vsstats"></table></div>
+  <div class="vw-card" id="vsdiagcard" style="display: none"><h3>Per image <span class="vw-right vw-hint">against time</span></h3>
+    <div class="vw-hint">points followed (red: tracking lost)</div><canvas id="vsd_n" style="width: 100%; height: 110px; display: block"></canvas>
+    <div class="vw-hint">time per image, ms (dashed: the time until the next one)</div><canvas id="vsd_ms" style="width: 100%; height: 100px; display: block"></canvas></div>
+  <div class="vw-card" id="vsbenchcard" style="display: none"><h3>Benchmark <span class="vw-right vw-hint" id="vsbenchsub"></span></h3>
+    <table class="vw-kv" id="vsbench"></table>
+    <canvas id="vsb_err" style="width: 100%; height: 120px; display: block"></canvas>
+    <div class="vw-hint" id="vsbenchproto"></div></div>
+  <div class="vw-card"><h3>Display</h3>
+    <div class="vw-row"><label>point size <input id="vsps" type="number" min="0.005" max="0.5" step="0.01" value="0.05" style="width: 70px"></label>
+      <span class="vw-hint">error colours 0 → <label><input id="vserrmax" type="number" min="0.01" max="100" step="0.05" value="0.5" style="width: 60px"> m</label></span></div>
+    <div class="vw-row" id="vslayers"></div>
+    <div class="vw-row"><button class="vw-btn small" id="vsframe" title="the 3D view on this run">frame run</button></div></div>
+  <div class="vw-card"><h3>Runs <span class="vw-right vw-hint">click to show one again</span></h3>
+    <div class="vw-scroll" style="max-height: 300px"><table class="vw-table" id="vsruns"></table></div></div>
+</section>
 <section class="vw-pane" id="tab-lio">
   <div class="vw-card"><h3>Recording <span class="vw-right vw-hint" id="liodata"></span></h3>
     <div class="vw-row"><select id="liosrc" style="flex: 1; min-width: 0"></select>
@@ -151,8 +185,9 @@
     <div class="vw-hint" id="lioabout"></div>
     <div class="vw-row"><button class="vw-btn small" id="lioconvert" title="convert the bag to a LID1 recording (decoded and checked once; replays fast, from C++)">Convert to recording</button>
       <span class="vw-hint" id="liojob"></span></div>
-    <div class="vw-row">front end <select id="liofront" title="none: the sensors shown as they come; lio_ref: FAST-LIO2 (on fastmq) runs on the replay, its output is shown and recorded to runs/"><option value="none">none (sensors)</option><option value="lio_ref">lio_ref (FAST-LIO2)</option></select>
-      <select id="liocfg" title="lio_ref's config (lio_ref/config)"></select></div>
+    <div class="vw-row">front end <select id="liofront" title="none: the sensors shown as they come; a front end runs on the replay, its output is shown and recorded to runs/: our slam3d (its odometry alone, or with its pose graph: the optimised trajectory at the end), FAST-LIO2 (lio_ref), GLIM's odometry alone, or GLIM with its back end (global mapping: the optimised trajectory at the end)"><option value="none">none (sensors)</option><option value="slam3d">slam3d + back end (ours)</option><option value="slam3d_odom">slam3d odometry (ours)</option><option value="lio_ref">FAST-LIO2 (lio_ref)</option><option value="glim_odom">GLIM odometry</option><option value="glim">GLIM + back end</option></select>
+      <select id="liocfg" title="the front end's configuration: slam-dev/lidar3d_slam/config/*.conf, lio_ref/config/*.yaml, glim_ref/config/<dir>"></select></div>
+    <div class="vw-row" id="liogtrow">ground truth <select id="liogt" style="flex: 1; min-width: 0" title="scored when the run ends (ATE, RPE, drift by component) and drawn in the estimate's frame; auto: the file whose name contains the recording's"></select></div>
     <div class="vw-row">speed <select id="liospeed"><option value="0.5">0.5&times;</option><option value="1" selected>1&times;</option>
       <option value="2">2&times;</option><option value="5">5&times;</option><option value="10">10&times;</option><option value="0">max</option></select>
       <button class="vw-btn primary" id="lioplay">&#9654; Play</button><button class="vw-btn" id="liopause">&#10074;&#10074; Pause</button>
@@ -164,7 +199,17 @@
   <div class="vw-card" id="liorefcard" style="display: none"><h3>Front end <span class="vw-right vw-hint" id="liorefsub"></span></h3>
     <div class="vw-row" id="lioflags" style="gap: 4px; flex-wrap: wrap"></div>
     <table class="vw-kv" id="liorefstats"></table></div>
+  <div class="vw-card" id="liobenchcard" style="display: none"><h3>Benchmark <span class="vw-right vw-hint" id="liobenchsub"></span></h3>
+    <div class="vw-row">ground truth <select id="liobenchgt" style="flex: 1; min-width: 0"></select>
+      <button class="vw-btn small" id="liobenchgo" title="score this run against the chosen ground truth again">Score</button></div>
+    <table class="vw-kv" id="liobench"></table>
+    <div class="vw-hint" style="margin-top: 6px">position error after the alignment, over time</div>
+    <canvas id="liob_err" style="width: 100%; height: 120px; display: block"></canvas>
+    <div class="vw-hint">drift over 2 s windows, by component (odometry)</div>
+    <canvas id="liob_drift" style="width: 100%; height: 120px; display: block"></canvas>
+    <div class="vw-hint" id="liobenchproto"></div></div>
   <div class="vw-card" id="liodiagcard" style="display: none"><h3>Diagnostics <span class="vw-right vw-hint">per scan, against scan time</span></h3>
+    <div class="vw-hint" id="liodiagnote" style="display: none"></div>
     <div class="vw-row">scan <input id="liocursor" type="range" min="-1" max="0" step="1" value="-1" style="flex: 1">
       <span class="vw-hint" id="liocursor_t" style="min-width: 90px">latest</span>
       <button class="vw-btn small ghost" id="liocursor_off" title="follow the latest scan">latest</button></div>
@@ -188,12 +233,37 @@
     <div class="vw-row"><span id="liosensoropts">frame <span class="vw-seg" id="lioframe" title="odometry: each scan placed at the wheel odometry pose at its stamp (a dead-reckoned map); sensor: the scan alone, in the robot's base frame"><button data-v="odom" class="on">odometry</button><button data-v="sensor">sensor</button></span>
       <label>scans kept <input id="lioacc_n" type="number" min="1" max="200" step="1" value="10" style="width: 60px"></label></span>
       <label>point size <input id="liops" type="number" min="0.005" max="0.5" step="0.01" value="0.04" style="width: 70px"></label></div>
+    <div class="vw-row" id="lioerrrow" title="the trajectory is coloured by its distance to the ground truth at the same time (after the alignment shown in the Live card)">error colours
+      <span style="display: inline-block; width: 120px; height: 10px; border-radius: 3px; background: linear-gradient(90deg, rgb(22,163,74), rgb(234,179,8), rgb(220,38,38))"></span>
+      <span class="vw-hint">0 → <label><input id="lioerrmax" type="number" min="0.01" max="100" step="0.05" value="0.5" style="width: 60px"> m</label></span>
+      <span class="vw-hint">grey: no ground truth then · green line: the ground truth</span></div>
     <div class="vw-row" id="liolayers"></div>
     <div class="vw-row"><button class="vw-btn small" id="lioframe_btn" title="the 3D view from above, on the current scan">frame scan</button></div>
   </div>
   <div class="vw-card"><h3>Front-end runs <span class="vw-right vw-hint">runs/ in the data folder</span></h3>
     <div class="vw-scroll" style="max-height: 300px"><table class="vw-table" id="lioruns"></table></div>
     <div class="vw-hint">Show: the run again from its folder (trajectory, map, wheel odometry, diagnostics, each scan with the cursor)</div></div>
+</section>
+<section class="vw-pane" id="tab-events">
+  <div class="vw-card"><h3>Source <span class="vw-right vw-hint" id="evsub"></span></h3>
+    <div class="vw-row"><select id="evsrc" style="flex: 1; min-width: 0" title="a LID1 recording under the LIO data folder"></select></div>
+    <div class="vw-row">run <select id="evrun" style="flex: 1; min-width: 0" title="a front-end run on it (runs/): adds the estimate's events (jumps, flags, sigma) and, with a ground truth, the drift onsets"></select></div>
+    <div class="vw-row"><label class="vw-switch" title="the scene's geometry from the scans (diagnose.py scene): weakly constrained stretches. Computed once (about a minute), cached"><input type="checkbox" id="evgeom" checked> scene geometry</label>
+      <button class="vw-btn primary" id="evdetect">Detect</button><span class="vw-hint" id="evjob"></span></div>
+    <div class="vw-hint">The detectors: slam-dev lio/tools/events.py (robust thresholds: median + k·MAD of the same signal, with floors).</div></div>
+  <div class="vw-card"><h3>Timeline <span class="vw-right vw-hint">click an event</span></h3>
+    <canvas id="evtl" style="width: 100%; height: 160px; display: block; cursor: pointer"></canvas>
+    <div class="vw-row" id="evcounts" style="gap: 4px; flex-wrap: wrap"></div></div>
+  <div class="vw-card"><h3>Replay from an event</h3>
+    <div class="vw-row">front end <select id="evfront"><option value="none">none (sensors)</option><option value="slam3d">slam3d + back end (ours)</option><option value="slam3d_odom">slam3d odometry (ours)</option><option value="lio_ref">FAST-LIO2 (lio_ref)</option><option value="glim_odom">GLIM odometry</option><option value="glim">GLIM + back end</option></select>
+      <select id="evcfg"></select></div>
+    <div class="vw-row">start <input id="evpre" type="number" min="0" max="120" step="1" value="5" style="width: 55px"> s before the event · speed
+      <select id="evspeed"><option value="0.5">0.5&times;</option><option value="1" selected>1&times;</option><option value="2">2&times;</option><option value="0">max</option></select>
+      <button class="vw-btn danger small" id="evstop">&#9632; Stop</button></div>
+    <div class="vw-hint" id="evlive">Replay: the recording from shortly before the event, with the front end chosen here (it starts fresh there); the LIO 3D view shows it, the timeline marks where it is.</div></div>
+  <div class="vw-card"><h3>Events <span class="vw-right vw-hint" id="evn"></span></h3>
+    <div class="vw-row" id="evfilter" style="gap: 8px; flex-wrap: wrap"></div>
+    <div class="vw-scroll" style="max-height: 460px"><table class="vw-table" id="evtable"></table></div></div>
 </section>
 <section class="vw-pane" id="tab-sim">
   <div class="vw-card"><h3>Environment <span class="vw-right vw-hint">walls, obstacles, the robot's route</span></h3>

@@ -5,10 +5,14 @@ and bags (ROS 1 .bag, ROS 2 directories, .mcap), played live by lio/tools/lid.py
 first (lid.py convert; --lio-python needs rosbags and fastmq). Both publish the same topics (lio_msgs.hpp) under the
 prefix PREFIX; this module is their one subscriber, and publishes PREFIX.ctl (pause, resume, speed, stop).
 
-A front end (lio_ref: FAST-LIO2 on fastmq, --lio-ref) can run on the replay instead: it is then the sensor topics' one
-reader, and this module reads its outputs PREFIX_ref.{odom,scan,diag} (and the wheel odometry), records them to
-runs/<id>/ under the data folder, and shows the registered scan, the map, the trajectory, the wheel odometry and the
-per-scan diagnostics (lio_front.py). Finished runs are shown again from their folders, scan by scan with a cursor.
+A front end can run on the replay instead (FRONTS): slam3d (ours, slam-dev lidar3d_slam: odometry alone or
+with its pose graph), lio_ref (FAST-LIO2 on fastmq, --lio-ref), GLIM's odometry alone
+or GLIM with its back end (glim_ref's glim_fastmq, --glim-ref). It is then the sensor topics' one reader, and this
+module reads its outputs PREFIX_ref.{odom,scan,diag} (and the wheel odometry), records them to runs/<id>/ under the
+data folder, and shows the registered scan, the map, the trajectory, GLIM's optimised trajectory, the wheel odometry and
+the per-scan diagnostics (lio_front.py). Finished runs are shown again from their folders, scan by scan with a cursor.
+With a ground truth (matched to the recording by name, or chosen), each run is scored when it ends (lio_bench.py) and
+the ground truth is drawn in the estimate's frame.
 
 The 3D view (the "LIO" mode of the view switch, under /lio): the current scan (in the base frame, placed at the wheel
 odometry pose at its stamp when there is odometry), the last N scans the same way, the odometry path and the robot's
@@ -21,6 +25,7 @@ import collections
 import importlib.util
 import json
 import math
+import os
 import struct
 import subprocess
 import threading
@@ -29,12 +34,37 @@ from pathlib import Path
 
 import numpy as np
 
+import lio_bench
 from lio_front import R_wxyz, Run, list_runs
 
 PREFIX = "lioui"
 REF = PREFIX + "_ref"  # the front end's outputs
-DISPLAY = {"colour": "height", "frame": "odom", "accumulate": 10, "point_size": 0.04,
-           "layers": {"scan": True, "accumulated": True, "path": True, "wheel": True, "axes": True}}
+DISPLAY = {"colour": "height", "frame": "odom", "accumulate": 10, "point_size": 0.04, "err_max": 0.5,
+           "layers": {"scan": True, "accumulated": True, "path": True, "error": True, "backend": True, "gt": True, "wheel": True,
+                      "axes": True}}
+GT_DRAW_MAX = 4000  # ground-truth poses drawn at most
+
+
+def err_rgb(e, emax):
+    """distance error -> colour: green (0), yellow (emax / 2), red (>= emax); NaN (no ground truth there) grey"""
+    v = np.clip(np.asarray(e, float) / max(emax, 1e-6), 0, 1)
+    g, y, r = np.array([22, 163, 74]), np.array([234, 179, 8]), np.array([220, 38, 38])
+    a = np.clip(2 * v, 0, 1)[:, None]
+    b = np.clip(2 * v - 1, 0, 1)[:, None]
+    c = np.where(v[:, None] < 0.5, g + a * (y - g), y + b * (r - y))
+    c[~np.isfinite(np.asarray(e, float))] = (156, 163, 175)
+    return c.astype(np.uint8)
+
+
+def umeyama(src, dst):
+    """R, t with dst ~ R src + t (no scale)"""
+    ms, md = src.mean(0), dst.mean(0)
+    U, _, Vt = np.linalg.svd((src - ms).T @ (dst - md))
+    S = np.eye(3)
+    if np.linalg.det(Vt.T @ U.T) < 0:
+        S[2, 2] = -1
+    R = Vt.T @ S @ U.T
+    return R, md - R @ ms
 MAP_MAX = 400_000  # map points drawn at most
 
 
@@ -52,11 +82,17 @@ def turbo(v):
 
 
 class LioView:
-    def __init__(self, ui, loc, slam_dev: Path, python: str, data_dir: Path, lio_ref: Path | None = None):
+    VIEW = "lio"  # its mode of the 3D view, and its scene path (vslam_view.py derives another tab from this one)
+    RUN = Run
+    SCAN_TOL = 1e-3  # s: a scan belongs to the record of the diagnostics with this stamp
+    def __init__(self, ui, loc, slam_dev: Path, python: str, data_dir: Path, lio_ref: Path | None = None,
+                 glim_ref: Path | None = None):
         self.ui, self.loc = ui, loc
         self.root, self.python, self.data = Path(slam_dev), python, Path(data_dir)
         self.ref_root = Path(lio_ref) if lio_ref else Path.home() / "dev" / "lio_ref"
         self.ref_bin = self.ref_root / "build" / "bin" / "fast_lio_fastmq"
+        self.glim_root = Path(glim_ref) if glim_ref else Path.home() / "dev" / "glim_ref"
+        self.glim_bin = self.glim_root / "build" / "bin" / "glim_fastmq"
         self.runs_dir = self.data / "runs"
         self.front = "none"  # none: the sensors; lio_ref: a front end live; run: a finished run from its folder
         self.run: Run | None = None
@@ -74,7 +110,10 @@ class LioView:
         self.thread = None
         self.stop_ev = threading.Event()
         self.jobs: dict[str, dict] = {}  # conversions
+        self.ev_jobs: dict[str, dict] = {}  # scene geometry for the Events tab, by recording
         self.display = json.loads(json.dumps(DISPLAY))
+        self.gt = None       # the ground truth of what plays or is shown: {"path", "name", "t", "P", "R"}
+        self.gt_live = None  # its comparison with the trajectory so far (state())
         self.h: dict = {}
         self._reset_state()
 
@@ -109,14 +148,209 @@ class LioView:
                 out = p.with_suffix(".lid") if p.is_file() else p.parent / (p.name + ".lid")
                 bags.append({"path": str(p), "name": str(p.relative_to(self.data)), "converted": out.exists(),
                              "lid": str(out), "size": self.lid.source_bytes(p)})
-        cfgs = sorted(q.name for q in (self.ref_root / "config").glob("*.yaml")) if (self.ref_root / "config").exists() else []
+        gts = self.ground_truths()
+        for r in recs:
+            g = lio_bench.match_gt(Path(r["path"]), gts)
+            r["gt"] = str(g) if g else None
         return {"recordings": recs, "bags": bags, "data_dir": str(self.data), "jobs": list(self.jobs.values()),
                 "loader": self.loader.exists(), "python": self.python,
-                "front_ends": {"lio_ref": {"available": self.ref_bin.exists(), "bin": str(self.ref_bin), "configs": cfgs}},
+                "front_ends": {k: {kk: vv for kk, vv in v.items() if kk != "args"} for k, v in self.fronts().items()},
+                "ground_truths": [{"path": str(g), "name": str(g.relative_to(self.data))} for g in gts],
                 "runs": list_runs(self.runs_dir)}
 
     def runs(self) -> list:
         return list_runs(self.runs_dir)
+
+    # ---- front ends ------------------------------------------------------------------------------------------------
+    def fronts(self) -> dict:
+        """the front ends that can run on a replay: binary, configurations, extra arguments, how long to let it finish"""
+        ycfg = sorted(q.name for q in (self.ref_root / "config").glob("*.yaml")) if (self.ref_root / "config").exists() else []
+        gcfg = sorted(q.name for q in (self.glim_root / "config").iterdir() if (q / "config.json").exists()) \
+            if (self.glim_root / "config").exists() else []
+        l3d = self.root / "lidar3d_slam"  # our own 3-D SLAM: in slam-dev itself
+        lbin, lcfg = l3d / "cpp" / "build" / "slam3d_fastmq", sorted(q.name for q in (l3d / "config").glob("*.conf"))
+        ours = {"available": lbin.exists(), "bin": str(lbin), "configs": lcfg, "root": str(l3d),
+                "default": "lidar_imu.conf" if "lidar_imu.conf" in lcfg else (lcfg[0] if lcfg else ""), "kind": "file"}
+        return {
+            "slam3d_odom": {"label": "slam3d odometry (ours)", **ours, "args": ["--odometry-only"], "finish_s": 20},
+            "slam3d": {"label": "slam3d + back end (ours)", **ours, "args": [], "finish_s": 60},
+            "lio_ref": {"label": "FAST-LIO2 (lio_ref)", "available": self.ref_bin.exists(), "bin": str(self.ref_bin),
+                        "configs": ycfg, "default": "os0_128.yaml" if "os0_128.yaml" in ycfg else (ycfg[0] if ycfg else ""),
+                        "root": str(self.ref_root), "kind": "file", "args": [], "finish_s": 10},
+            "glim_odom": {"label": "GLIM odometry (glim_ref)", "available": self.glim_bin.exists(), "bin": str(self.glim_bin),
+                          "configs": gcfg, "root": str(self.glim_root), "default": "gpu" if "gpu" in gcfg else (gcfg[0] if gcfg else ""),
+                          "kind": "dir", "args": ["--odometry-only"], "finish_s": 30},
+            "glim": {"label": "GLIM + back end (glim_ref)", "available": self.glim_bin.exists(), "bin": str(self.glim_bin),
+                     "configs": gcfg, "root": str(self.glim_root), "default": "gpu" if "gpu" in gcfg else (gcfg[0] if gcfg else ""),
+                     "kind": "dir", "args": [], "finish_s": 180}}
+
+    def _front_config(self, front: str, config: str) -> Path:
+        F = self.fronts()[front]
+        base = Path(F["root"]) / "config"
+        cfg = (base / (config or F["default"])).resolve()
+        ok = cfg.parent == base.resolve() and (cfg.is_file() if F["kind"] == "file" else (cfg / "config.json").exists())
+        if not ok:
+            raise ValueError(f"no config {config} in {base}")
+        return cfg
+
+    # ---- ground truth ----------------------------------------------------------------------------------------------
+    def ground_truths(self) -> list[Path]:
+        return lio_bench.find_ground_truths(self.data)
+
+    def gt_for(self, source: str, choice: str = "auto") -> Path | None:
+        """choice: auto (matched by name), none, or a path under the data folder"""
+        if choice in ("", "none"):
+            return None
+        if choice == "auto":
+            return lio_bench.match_gt(Path(source), self.ground_truths())
+        p = Path(choice).resolve()
+        if self.data.resolve() not in p.parents or not p.is_file():
+            raise ValueError("a ground truth file under the LIO data folder")
+        return p
+
+    def _load_gt(self, path):
+        """the ground truth (any format ate.load reads), kept for drawing and the live error"""
+        if not path or not Path(path).exists():
+            self.gt, self.gt_live = None, None
+            return
+        ate, _ = lio_bench.tools(self.root)
+        t, T = ate.load(Path(path))
+        if self.run is not None:
+            t = t + float(self.run.info.get("gt_shift") or 0.0)  # a ground truth stamped off the sensors' clock
+        self.gt = {"path": str(path), "name": Path(path).name, "t": t, "P": T[:, :3, 3].copy(), "R": T[:, :3, :3].copy()}
+        self.gt_live = None
+
+    def _gt_at(self, t):
+        """ground-truth positions at stamps t (NaN outside its span) and the pose nearest to t[0]"""
+        g = self.gt
+        t = np.asarray(t, float)
+        P = np.c_[[np.interp(t, g["t"], g["P"][:, k]) for k in range(3)]].T
+        P[(t < g["t"][0]) | (t > g["t"][-1])] = np.nan
+        return P
+
+    def _gt_aligned(self, te, Te):
+        """the ground truth in the estimate's frame, and the estimate's distance error at each of its poses.
+        Best SE(3) fit over the poses so far (as the benchmark) once the path spreads in two directions (> 1 m);
+        before that, anchored at the first estimated pose (a short straight start cannot fix a rotation)."""
+        g = self.gt
+        te = np.asarray(te, float)
+        Pe = np.stack([T[:3, 3] for T in Te]) if len(Te) else np.zeros((0, 3))
+        Pg = self._gt_at(te) if len(te) else np.zeros((0, 3))
+        ok = np.isfinite(Pg[:, 0]) if len(te) else np.zeros(0, bool)
+        mode, R, tr = "start", np.eye(3), np.zeros(3)  # GT in the estimate's frame: x_est = R x_gt + tr
+        if ok.sum() >= 20:
+            X = Pg[ok] - Pg[ok].mean(0)
+            spread = np.linalg.svd(X, compute_uv=False)[1] / np.sqrt(ok.sum())
+            if spread > 1.0 / 3:  # about 1 m across the path's second direction
+                R, tr = umeyama(Pg[ok], Pe[ok])
+                mode = "best fit"
+        if mode == "start" and ok.any():
+            k = int(np.flatnonzero(ok)[0])
+            j = int(np.clip(np.searchsorted(g["t"], te[k]), 0, len(g["t"]) - 1))
+            Tg = np.eye(4)
+            Tg[:3, :3], Tg[:3, 3] = g["R"][j], Pg[k]
+            A = Te[k] @ np.linalg.inv(Tg)
+            R, tr, mode = A[:3, :3], A[:3, 3], "first pose"
+        step = max(1, len(g["P"]) // GT_DRAW_MAX)
+        G = g["P"][::step] @ R.T + tr
+        err = np.full(len(te), np.nan)
+        if ok.any():
+            err[ok] = np.linalg.norm(Pe[ok] - (Pg[ok] @ R.T + tr), axis=1)
+        e_ok = err[np.isfinite(err)]
+        self.gt_live = {"name": g["name"], "path": g["path"], "alignment": mode, "poses": int(ok.sum()),
+                        "err_now": float(err[np.isfinite(err)][-1]) if len(e_ok) else None,
+                        "ate_so_far": float(np.sqrt(np.mean(e_ok ** 2))) if len(e_ok) else None,
+                        "err_max_so_far": float(e_ok.max()) if len(e_ok) else None, "scale_m": self.display["err_max"]}
+        return G.astype(np.float32), err
+
+    def _score(self, run: Run, force=False):
+        """the run against its ground truth (benchmark.json); quiet when there is none"""
+        gt = run.info.get("gt")
+        if not gt or not Path(gt).exists() or len(run.pose_t) < 3:
+            run.bench = None
+            return None
+        try:
+            run.bench = lio_bench.benchmark(run, Path(gt), self.root, force=force)
+        except Exception as e:  # noqa: BLE001  shown in the panel, never fatal
+            run.bench = {"gt": gt, "gt_name": Path(gt).name, "error": str(e), "trajectories": {}}
+        return run.bench
+
+    # ---- events (slam-dev lio/tools/events.py) -------------------------------------------------------------------
+    def _events_mod(self):
+        p = str(self.root / "lio" / "tools")
+        import sys as _sys
+
+        if p not in _sys.path:
+            _sys.path.insert(0, p)
+        import events  # noqa: E402
+
+        return events
+
+    def events(self, source: str, run_id: str = "", gt: str = "auto", geometry: bool = True) -> dict:
+        """the events of a recording and (optionally) one of its runs; the scene geometry is computed once in the
+        background (about a minute) and cached, and the events include it once it is there"""
+        p = Path(source).resolve()
+        if self.data.resolve() not in p.parents or p.suffix != ".lid":
+            raise ValueError("a recording (.lid) under the LIO data folder")
+        run_dir = None
+        if run_id:
+            run_dir = (self.runs_dir / run_id).resolve()
+            if run_dir.parent != self.runs_dir.resolve() or not (run_dir / "run.json").exists():
+                raise ValueError(f"no run {run_id}")
+        g = self.gt_for(str(p), gt)
+        cache = self.data / ".cache"
+        cache.mkdir(exist_ok=True)
+        scene = cache / f"scene_{p.stem}.npz"
+        job = self.ev_jobs.get(str(p))
+        if geometry and not scene.exists() and (job is None or job["status"] != "running"):
+            job = {"status": "running", "started": time.time(), "error": None}
+            self.ev_jobs[str(p)] = job
+
+            def work():
+                try:
+                    _, diagnose = lio_bench.tools(self.root)
+                    import argparse
+
+                    diagnose.scene(argparse.Namespace(rec=str(p), gt=str(g) if g else None, traj=None, every=5, out=str(scene)),
+                                   quiet=True)
+                    job["status"] = "done"
+                except Exception as e:  # noqa: BLE001
+                    job["status"], job["error"] = "failed", str(e)
+
+            threading.Thread(target=work, daemon=True).start()
+        r = self._events_mod().detect(str(p), str(run_dir) if run_dir else None, str(g) if g else None,
+                                      str(scene) if scene.exists() else None)
+        r["source_name"] = str(p.relative_to(self.data))
+        r["run_id"] = run_id or None
+        r["gt_name"] = g.name if g else None
+        r["geometry"] = {"cached": scene.exists(), "job": job}
+        r["runs"] = [x for x in list_runs(self.runs_dir) if (x.get("source") or "") == str(p.relative_to(self.data))]
+        return r
+
+    def cursor_at(self, t: float) -> dict:
+        """the shown run's cursor on the scan nearest the stamp t"""
+        with self.lock:
+            r = self.run
+            if r is None or not r.diag:
+                raise ValueError("show a run first")
+            st = np.array([d["stamp"] for d in r.diag])
+            i = int(np.argmin(np.abs(st - float(t))))
+        return self.set_cursor(i)
+
+    def set_gt(self, choice: str) -> dict:
+        with self.lock:
+            run = self.run
+        if run is None:
+            raise ValueError("no run shown")
+        src = run.info.get("source") or ""
+        g = self.gt_for(src, choice)
+        run.info["gt"] = str(g) if g else None
+        if not run.write:
+            run.save_info()
+        self._load_gt(run.info["gt"])
+        self._score(run, force=True)
+        self.draw()
+        return self.state()
 
     def convert(self, bag: str) -> dict:
         p = Path(bag).resolve()
@@ -138,25 +372,30 @@ class LioView:
         return job
 
     # ---- replay ----------------------------------------------------------------------------------------------------
-    def play(self, source: str, speed: float = 1.0, front: str = "none", config: str = "") -> dict:
+    def play(self, source: str, speed: float = 1.0, front: str = "none", config: str = "", gt: str = "auto",
+             start: float = 0.0) -> dict:
         p = Path(source).resolve()
         if self.data.resolve() not in p.parents:
             raise ValueError("a source under the LIO data folder")
-        if front not in ("none", "lio_ref"):
-            raise ValueError("front end: none or lio_ref")
+        F = self.fronts()
+        if front != "none" and front not in F:
+            raise ValueError(f"front end: none or one of {', '.join(F)}")
         cfg = None
-        if front == "lio_ref":
-            if not self.ref_bin.exists():
-                raise ValueError(f"build lio_ref first: {self.ref_bin}")
-            cfg = (self.ref_root / "config" / (config or "ouster64.yaml")).resolve()
-            if cfg.parent != (self.ref_root / "config").resolve() or not cfg.exists():
-                raise ValueError(f"no config {config} in {self.ref_root / 'config'}")
+        gt_path = self.gt_for(str(p), gt)  # shown from the start, with any front end or none
+        if front != "none":
+            if not F[front]["available"]:
+                raise ValueError(f"build it first: {F[front]['bin']}")
+            cfg = self._front_config(front, config)
         self.stop()
         if p.suffix == ".lid":
             if not self.loader.exists():
                 raise ValueError(f"build the loader first: {self.loader}")
             cmd = [str(self.loader), str(p), "--prefix", PREFIX, "--speed", f"{speed:g}"]
+            if start > 0:  # replay from an event: the first `start` seconds skipped
+                cmd += ["--start", f"{float(start):.3f}"]
         else:
+            if start > 0:
+                raise ValueError("replay from a time needs a recording (convert the bag first)")
             cmd = [self.python, "-I", str(self.tool), "play-bag", str(p), "--prefix", PREFIX, "--speed", f"{speed:g}"]
         import fastmq
 
@@ -164,29 +403,35 @@ class LioView:
             self._reset_state()
             self.clear()
             self.run, self.front, self._map_key = None, front, None
+            self._load_gt(gt_path)
             for t in [f"{PREFIX}.{x}" for x in ("meta", "lidar", "imu", "odom", "ctl")] + [f"{REF}.{x}" for x in ("odom", "scan", "diag")]:
                 try:
                     fastmq.unlink(t)
                 except Exception:  # noqa: BLE001
                     pass
             self.ctl = fastmq.Publisher(PREFIX + ".ctl", max_size=self.lid.CTL_BYTES, capacity=self.lid.CTL_CAP)
-            self.src = {"path": str(p), "name": str(p.relative_to(self.data)), "speed": speed,
+            self.src = {"path": str(p), "name": str(p.relative_to(self.data)), "speed": speed, "start_s": start,
                         "live_bag": p.suffix != ".lid", "started": time.time(), "front": front}
             self.stop_ev = threading.Event()
-            if front == "lio_ref":
+            if front != "none":
                 meta = self.lid.LidFile(p).meta if p.suffix == ".lid" else {}
                 self.st["meta"] = meta or None  # the front end reads PREFIX.meta; the panel's copy comes from the file
-                rid = time.strftime("%Y%m%d-%H%M%S") + "_" + p.stem
-                info = {"id": rid, "source": str(p), "source_name": str(p.relative_to(self.data)), "front": "lio_ref",
-                        "config": str(cfg), "config_name": cfg.name, "speed": speed, "started": time.time(),
+                rid = time.strftime("%Y%m%d-%H%M%S") + "_" + p.stem + "_" + front
+                fe = F[front]
+                info = {"id": rid, "source": str(p), "source_name": str(p.relative_to(self.data)), "front": front, "start_s": start,
+                        "front_label": fe["label"], "config": str(cfg), "config_name": cfg.name, "speed": speed,
+                        "started": time.time(), "gt": str(gt_path) if gt_path else None,
                         "T_base_imu": (meta.get("extrinsics") or {}).get("T_base_imu") if meta else None,
-                        "bin": str(self.ref_bin)}
+                        "bin": fe["bin"], "args": fe["args"]}
                 self.run = Run(self.runs_dir / rid, info, write=True)
-                (self.run.dir / cfg.name).write_text(cfg.read_text())  # the config as run
+                if fe["kind"] == "file":
+                    (self.run.dir / cfg.name).write_text(cfg.read_text())  # the config as run (GLIM writes its own copy)
                 ready = threading.Event()
-                self.ref_proc = subprocess.Popen([str(self.ref_bin), "--config", str(cfg), "--prefix", PREFIX, "--pub", REF,
-                                                  "--out", str(self.run.dir)],
-                                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+                self.ref_proc = subprocess.Popen([fe["bin"], "--config", str(cfg), "--prefix", PREFIX, "--pub", REF,
+                                                  "--out", str(self.run.dir)] + fe["args"],
+                                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                                                 env={"OMP_WAIT_POLICY": "passive", **os.environ})  # idle OpenMP threads must not spin
+                self._finish_s = fe["finish_s"]
                 threading.Thread(target=self._ref_log, args=(self.ref_proc, self.run.dir, ready), daemon=True).start()
                 self.proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
                 self.thread = threading.Thread(target=self._run_ref, args=(self.stop_ev, self.run, self.ref_proc, ready),
@@ -195,8 +440,8 @@ class LioView:
                 self.proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
                 self.thread = threading.Thread(target=self._run, args=(self.stop_ev,), daemon=True)
             self.thread.start()
-        if self.loc.view != "lio":
-            self.loc.set_view("lio")
+        if self.loc.view != self.VIEW:
+            self.loc.set_view(self.VIEW)
         return self.state()
 
     def control(self, cmd: str, value: float = 0.0) -> dict:
@@ -230,9 +475,11 @@ class LioView:
             try:
                 p.wait(timeout=2)
             except subprocess.TimeoutExpired:
-                p.terminate()
+                p.terminate()  # no END follows: slam3d finishes and writes its outputs on SIGINT
+                if r is not None and r.poll() is None and self.front.startswith("slam3d"):
+                    r.send_signal(2)
         if r is not None:  # the loader sent END: the front end finishes, writes its outputs and the recorder closes the run
-            for sig, wait in (("int", 5), ("term", 2)):
+            for sig, wait in (("int", getattr(self, "_finish_s", 5)), ("term", 2)):
                 try:
                     r.wait(timeout=wait)
                     break
@@ -289,7 +536,7 @@ class LioView:
             now = time.time()
             if now - last_draw > 0.2 and (got or self.st["ended"]):
                 last_draw = now
-                if self.loc.view == "lio":
+                if self.loc.view == self.VIEW:
                     try:
                         self.draw()
                     except Exception as e:  # noqa: BLE001  keep receiving
@@ -389,11 +636,14 @@ class LioView:
                         pass
                 with self.lock:
                     run.finish(summary, loader)
+                    run.load_final()
+                    run.load_backend()
                     self.st["ended"] = True
-                if self.loc.view == "lio":
+                self._score(run)
+                if self.loc.view == self.VIEW:
                     self.draw()
                 return
-            if now - last_draw > 0.25 and got and self.loc.view == "lio":
+            if now - last_draw > 0.25 and got and self.loc.view == self.VIEW:
                 last_draw = now
                 try:
                     self.draw()
@@ -408,18 +658,20 @@ class LioView:
         if d.parent != self.runs_dir.resolve() or not (d / "run.json").exists():
             raise ValueError(f"no run {rid}")
         self.stop()
-        r = Run.load(d)
+        r = self.RUN.load(d)
+        self._score(r)
         with self.lock:
             self._reset_state()
             self.clear()
             self.front, self.run, self._map_key = "run", r, None
+            self._load_gt(r.info.get("gt"))
             self.st["ended"] = True
             if r.diag:
                 self.st["t_first"], self.st["t_now"] = r.diag[0]["stamp"], r.diag[-1]["stamp"]
             self.st["frames"] = len(r.scan_index)
             self.src = {"path": r.info.get("source"), "name": r.info.get("source_name"), "run": rid, "front": "run"}
-        if self.loc.view != "lio":
-            self.loc.set_view("lio")
+        if self.loc.view != self.VIEW:
+            self.loc.set_view(self.VIEW)
         else:
             self.draw()
         return self.state()
@@ -548,7 +800,7 @@ class LioView:
             T = r.pose_at(st)
             if r.scan_index:
                 k = int(np.argmin([abs(x[0] - st) for x in r.scan_index]))
-                if abs(r.scan_index[k][0] - st) < 1e-3:
+                if abs(r.scan_index[k][0] - st) < self.SCAN_TOL:
                     scan = r.scan_at(k)
         else:
             T = r.pose_T[-1] if r.pose_T else None
@@ -558,7 +810,7 @@ class LioView:
         if scan is not None and lay["scan"]:
             X = scan[1]
             col = np.tile(np.array([[236, 72, 153]], np.uint8), (len(X), 1)) if r.cursor is not None else colours(X, scan[2])
-            self.h["scan"] = sc.add_point_cloud("/lio/scan", points=X, colors=col, point_size=ps * 1.3, point_shape="circle")
+            self.h["scan"] = sc.add_point_cloud(f"/{self.VIEW}/scan", points=X, colors=col, point_size=ps * 1.3, point_shape="circle")
         else:
             self._rm("scan")
         key = (r.map.version, mode, ps)
@@ -569,25 +821,47 @@ class LioView:
                     sel = np.random.default_rng(0).choice(len(X), MAP_MAX, replace=False)
                     X, I = X[sel], I[sel]
                 col = (colours(X, I).astype(np.float32) * 0.6 + 255 * 0.4).astype(np.uint8)
-                self.h["map"] = sc.add_point_cloud("/lio/map", points=X, colors=col, point_size=ps * 0.8, point_shape="circle")
+                self.h["map"] = sc.add_point_cloud(f"/{self.VIEW}/map", points=X, colors=col, point_size=ps * 0.8, point_shape="circle")
                 self._map_key = key
         else:
             self._rm("map")
+        G, err = None, None
+        if self.gt is not None and len(r.pose_T):
+            G, err = self._gt_aligned(r.pose_t, r.pose_T)
         if lay["path"] and len(r.pose_T) > 1:
             P = np.stack([T_[:3, 3] for T_ in r.pose_T]).astype(np.float32)
-            self.h["path"] = sc.add_line_segments("/lio/path", points=np.stack([P[:-1], P[1:]], 1), colors=(37, 99, 235),
-                                                  thickness=3.0, thickness_units="screen")
+            seg = np.stack([P[:-1], P[1:]], 1)
+            if err is not None and lay.get("error", True):  # each segment coloured by the error at its end
+                c = err_rgb(err[1:], float(self.display["err_max"]))
+                col = np.repeat(c[:, None, :], 2, axis=1)
+            else:
+                col = (37, 99, 235)
+            self.h["path"] = sc.add_line_segments(f"/{self.VIEW}/path", points=seg, colors=col, thickness=4.0, thickness_units="screen")
         else:
             self._rm("path")
+        if lay.get("backend", True) and len(r.backend_T) > 1:
+            P = np.stack([T_[:3, 3] for T_ in r.backend_T]).astype(np.float32)
+            self.h["backend"] = sc.add_line_segments(f"/{self.VIEW}/backend", points=np.stack([P[:-1], P[1:]], 1), colors=(147, 51, 234),
+                                                     thickness=3.0, thickness_units="screen")
+        else:
+            self._rm("backend")
+        if G is None and self.gt is not None and lay.get("gt", True):  # no pose yet: the ground truth from its start
+            G = (self.gt["P"][:: max(1, len(self.gt["P"]) // GT_DRAW_MAX)] - self.gt["P"][0]) @ self.gt["R"][0]
+            G = G.astype(np.float32)
+        if lay.get("gt", True) and G is not None and len(G) > 1:
+            self.h["gt"] = sc.add_line_segments(f"/{self.VIEW}/gt", points=np.stack([G[:-1], G[1:]], 1), colors=(22, 163, 74),
+                                                thickness=2.5, thickness_units="screen")
+        else:
+            self._rm("gt")
         W = r.wheel_in_world() if lay["wheel"] else None
         if W is not None and len(W) > 1:
             W = W.astype(np.float32)
-            self.h["wheel"] = sc.add_line_segments("/lio/wheel", points=np.stack([W[:-1], W[1:]], 1), colors=(244, 114, 48),
+            self.h["wheel"] = sc.add_line_segments(f"/{self.VIEW}/wheel", points=np.stack([W[:-1], W[1:]], 1), colors=(244, 114, 48),
                                                    thickness=2.0, thickness_units="screen")
         else:
             self._rm("wheel")
         if lay["axes"] and T is not None:
-            self.h["robot"] = sc.add_frame("/lio/robot", wxyz=R_wxyz(T[:3, :3]), position=tuple(float(v) for v in T[:3, 3]),
+            self.h["robot"] = sc.add_frame(f"/{self.VIEW}/robot", wxyz=R_wxyz(T[:3, :3]), position=tuple(float(v) for v in T[:3, 3]),
                                            axes_length=0.8, axes_radius=0.04)
         else:
             self._rm("robot")
@@ -595,7 +869,7 @@ class LioView:
     def draw(self):
         sc = self.ui.scene
         with self.lock:
-            if self.loc.view != "lio":
+            if self.loc.view != self.VIEW:
                 self.clear()
                 self._map_key = None
                 return
@@ -609,7 +883,7 @@ class LioView:
             path = np.asarray(s["odom_p"], np.float32)
             if latest is not None and lay["scan"]:
                 X = self._world(latest)
-                self.h["scan"] = sc.add_point_cloud("/lio/scan", points=X, colors=self._colours([latest], [X]),
+                self.h["scan"] = sc.add_point_cloud(f"/{self.VIEW}/scan", points=X, colors=self._colours([latest], [X]),
                                                     point_size=ps, point_shape="circle")
             else:
                 self._rm("scan")
@@ -617,23 +891,43 @@ class LioView:
                 Xs = [self._world(f) for f in acc]
                 X = np.concatenate(Xs)
                 col = (self._colours(acc, Xs).astype(np.float32) * 0.55 + 255 * 0.45).astype(np.uint8)  # paler
-                self.h["acc"] = sc.add_point_cloud("/lio/acc", points=X, colors=col, point_size=ps * 0.8,
+                self.h["acc"] = sc.add_point_cloud(f"/{self.VIEW}/acc", points=X, colors=col, point_size=ps * 0.8,
                                                    point_shape="circle")
             else:
                 self._rm("acc")
+            if self.gt is not None and lay.get("gt", True) and self.display["frame"] == "odom":
+                g = self.gt
+                t0 = s["lidar_t"][0] if s["lidar_t"] else (s["t_first"] if s["t_first"] is not None else g["t"][0])
+                j = int(np.clip(np.searchsorted(g["t"], t0), 0, len(g["t"]) - 1))
+                A = np.eye(4)
+                o = self._odom_at(t0)  # the odometry frame's base at t0, else the origin
+                if o is not None:
+                    c, sn = math.cos(o[3]), math.sin(o[3])
+                    A[:3, :3], A[:3, 3] = [[c, -sn, 0], [sn, c, 0], [0, 0, 1]], o[:3]
+                Tg = np.eye(4)
+                Tg[:3, :3], Tg[:3, 3] = g["R"][j], g["P"][j]
+                A = A @ np.linalg.inv(Tg)
+                G = (g["P"][:: max(1, len(g["P"]) // GT_DRAW_MAX)] @ A[:3, :3].T + A[:3, 3]).astype(np.float32)
+                self.h["gt"] = sc.add_line_segments(f"/{self.VIEW}/gt", points=np.stack([G[:-1], G[1:]], 1), colors=(22, 163, 74),
+                                                    thickness=2.5, thickness_units="screen")
+                self.gt_live = {"name": g["name"], "path": g["path"], "alignment": "odometry at the first frame",
+                                "poses": 0, "err_now": None, "ate_so_far": None, "err_max_so_far": None,
+                                "scale_m": self.display["err_max"]}
+            else:
+                self._rm("gt")
             if len(path) > 1 and lay["path"]:
                 P = path[:, :3].copy()
                 seg = np.stack([P[:-1], P[1:]], 1)
-                self.h["path"] = sc.add_line_segments("/lio/path", points=seg, colors=(244, 114, 48), thickness=3.0,
+                self.h["path"] = sc.add_line_segments(f"/{self.VIEW}/path", points=seg, colors=(244, 114, 48), thickness=3.0,
                                                       thickness_units="screen")
             else:
                 self._rm("path")
             if lay["axes"] and latest is not None and latest["pose"] is not None and self.display["frame"] == "odom":
                 x, y, z, yaw = latest["pose"]
-                self.h["robot"] = sc.add_frame("/lio/robot", wxyz=quat_z(yaw), position=(x, y, z), axes_length=0.8,
+                self.h["robot"] = sc.add_frame(f"/{self.VIEW}/robot", wxyz=quat_z(yaw), position=(x, y, z), axes_length=0.8,
                                                axes_radius=0.04)
             elif lay["axes"]:
-                self.h["robot"] = sc.add_frame("/lio/robot", wxyz=(1, 0, 0, 0), position=(0, 0, 0), axes_length=0.8,
+                self.h["robot"] = sc.add_frame(f"/{self.VIEW}/robot", wxyz=(1, 0, 0, 0), position=(0, 0, 0), axes_length=0.8,
                                                axes_radius=0.04)
             else:
                 self._rm("robot")
@@ -647,6 +941,8 @@ class LioView:
                 self.display["accumulate"] = max(1, min(200, int(b["accumulate"])))
             if "point_size" in b:
                 self.display["point_size"] = max(0.005, min(0.5, float(b["point_size"])))
+            if "err_max" in b:
+                self.display["err_max"] = max(0.01, min(100.0, float(b["err_max"])))
             for k, v in (b.get("layers") or {}).items():
                 if k in self.display["layers"]:
                     self.display["layers"][k] = bool(v)
@@ -655,6 +951,11 @@ class LioView:
 
     def bounds(self):
         with self.lock:
+            if self.run is not None and not self.display["layers"]["accumulated"] and len(self.run.pose_T) > 1:
+                # the map hidden: frame the trajectory (and the ground truth around it)
+                X = np.stack([T[:3, 3] for T in self.run.pose_T])
+                lo, hi = X.min(0) - 1.0, X.max(0) + 1.0
+                return ((float(lo[0]), float(lo[1]), float(lo[2])), (float(hi[0]), float(hi[1]), float(hi[2])))
             if self.run is not None:
                 X = self.run.map.X if len(self.run.map.X) else (self.run.latest_scan[1] if self.run.latest_scan else None)
                 if X is None or not len(X):
@@ -691,6 +992,9 @@ class LioView:
             running = (self.proc is not None and self.proc.poll() is None) or \
                 (self.ref_proc is not None and self.ref_proc.poll() is None)
             run = self.run.report() if self.run is not None else None
+            if run is not None:
+                run["bench"] = lio_bench.summary(self.run.bench)
+                run["has_backend"] = len(self.run.backend_t) > 1
             dser = self.run.series() if self.run is not None else None
             return {"source": self.src, "running": running, "paused": s["paused"], "ended": s["ended"],
                     "progress": prog, "duration": dur, "data_s": data_s, "elapsed_s": elapsed,
@@ -702,4 +1006,4 @@ class LioView:
                              "extrinsics": meta.get("extrinsics"), "point_time_field": meta.get("point_time_field"),
                              "live": meta.get("live", False)} if meta else None,
                     "imu_series": series, "display": self.display,
-                    "front": self.front, "run": run, "diag_series": dser}
+                    "front": self.front, "run": run, "diag_series": dser, "gt_live": self.gt_live}

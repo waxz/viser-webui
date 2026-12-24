@@ -1,4 +1,5 @@
-"""A front end's output in the LIO tab (slam-dev docs/lio_design.md L2): lio_ref (FAST-LIO2 on fastmq) or, later, lio.
+"""A front end's output in the LIO tab (slam-dev docs/lio_design.md L2): slam3d (ours, slam-dev lidar3d_slam),
+lio_ref (FAST-LIO2), glim_ref (GLIM).
 
 The front end reads the sensor topics PREFIX.{meta,lidar,imu} and publishes, under OUT = PREFIX_ref:
   OUT.odom  OdomMsg, the body (IMU) pose in its world frame (the IMU at the start) at each scan end
@@ -11,7 +12,9 @@ Run (this module) is what the viewer keeps of one run, live or loaded from its f
   diag.jsonl    the LioDiag records as received (lid.parse_diag)
   scans.bin     the registered scans as received: per scan u32 size, then the OUT.scan payload
   wheel.tum     the wheel odometry (base in its odometry frame), when the recording has it
-  traj.tum, state.csv, scans.pcd, lio_ref.log   the front end's own outputs
+  traj.tum, state.csv, scans.pcd, lio_ref.log   the front end's own outputs (GLIM: traj.tum, odom_marg.txt, config/)
+  dump/traj_imu.txt  slam3d or GLIM with its back end: the trajectory after the global optimisation
+  benchmark.json     the score against ground truth (lio_bench.py), when the run has one
 OUT.* never block the front end, so a slow reader loses scans; run.json says how many were recorded of how many.
 """
 from __future__ import annotations
@@ -112,6 +115,9 @@ class Run:
         self.latest_scan = None  # (stamp, X, I)
         self.wheel_t: list[float] = []
         self.wheel_T: list[np.ndarray] = []
+        self.backend_t: list[float] = []  # GLIM's back end: the trajectory after the global optimisation
+        self.backend_T: list[np.ndarray] = []
+        self.bench = None  # lio_bench.benchmark(), when there is a ground truth
         self.map = VoxelMap()
         self.cursor = None
         self.summary = None
@@ -185,6 +191,7 @@ class Run:
         r.pose_t, r.pose_T = list(t), list(T)
         t, T = read_tum(folder / "wheel.tum")
         r.wheel_t, r.wheel_T = list(t), list(T)
+        r.load_backend()
         p = folder / "scans.bin"
         if p.exists():
             b = p.read_bytes()
@@ -200,6 +207,17 @@ class Run:
                 off += 4 + n
             r.map.compact()
         return r
+
+    def load_final(self):
+        """the front end's own trajectory file, when it wrote one: for GLIM the poses after its fixed-lag smoother (the
+        live topic carries each frame's first estimate); for lio_ref the same poses as the topic"""
+        t, T = read_tum(self.dir / "traj.tum")
+        if len(t) > 2:
+            self.pose_t, self.pose_T = list(t), list(T)
+
+    def load_backend(self):
+        t, T = read_tum(self.dir / "dump" / "traj_imu.txt")
+        self.backend_t, self.backend_T = list(t), list(T)
 
     def scan_at(self, i_scan):
         stamp, off, n = self.scan_index[i_scan]
@@ -309,7 +327,15 @@ def list_runs(runs_dir: Path):
         except Exception:  # noqa: BLE001
             continue
         s = i.get("summary") or {}
-        out.append({"id": p.name, "source": i.get("source_name"), "front": i.get("front"), "config": i.get("config_name"),
+        ate = None
+        b = p / "benchmark.json"
+        if b.exists():
+            try:
+                tr = json.loads(b.read_text()).get("trajectories", {})
+                ate = {k: v["ate"]["rmse_m"] for k, v in tr.items() if "ate" in v}
+            except Exception:  # noqa: BLE001
+                ate = None
+        out.append({"id": p.name, "ate": ate, "source": i.get("source_name"), "front": i.get("front"), "config": i.get("config_name"),
                     "started": i.get("started"), "finished": bool(i.get("ended")), "stopped": bool((i.get("loader") or {}).get("stopped")),
                     "scans": s.get("scans_processed"), "skipped": s.get("scans_skipped"), "mean_ms": s.get("mean_ms"),
                     "flags": {k: v for k, v in (s.get("flags") or {}).items() if v}, "recorded": i.get("recorded")})
